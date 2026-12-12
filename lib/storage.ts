@@ -1,11 +1,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { AlertRecord, MonitorItem } from './types.js';
+import type { AlertRecord, MonitorItem, PriceSnapshot } from './types.js';
 
 export type StorageBackend = 'upstash-kv' | 'local-file' | 'none';
 
-const KV_MONITORS_KEY = 'monitordepromocoes:monitors:v5';
-const KV_ALERTS_KEY = 'monitordepromocoes:alerts:v5';
+const KV_MONITORS_KEY = 'monitordepromocoes:monitors:v6';
+const KV_ALERTS_KEY = 'monitordepromocoes:alerts:v6';
+const KV_HISTORY_KEY = 'monitordepromocoes:price_history:v6';
+
+// Fallback de leitura para chaves v5 caso o usuário já tenha dados na Vercel KV
+const KV_MONITORS_KEY_V5 = 'monitordepromocoes:monitors:v5';
+const KV_ALERTS_KEY_V5 = 'monitordepromocoes:alerts:v5';
 
 function getKvConfig(): { url: string; token: string } | null {
   const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').trim();
@@ -78,7 +83,11 @@ async function localWrite<T>(filename: string, value: T): Promise<boolean> {
 
 export async function loadPersistedMonitors(): Promise<MonitorItem[]> {
   const backend = getStorageBackend();
-  if (backend === 'upstash-kv') return kvGet<MonitorItem[]>(KV_MONITORS_KEY, []);
+  if (backend === 'upstash-kv') {
+    const v6 = await kvGet<MonitorItem[]>(KV_MONITORS_KEY, []);
+    if (v6.length > 0) return v6;
+    return kvGet<MonitorItem[]>(KV_MONITORS_KEY_V5, []);
+  }
   if (backend === 'local-file') return localRead<MonitorItem[]>('monitors.json', []);
   return [];
 }
@@ -92,7 +101,11 @@ export async function savePersistedMonitors(items: MonitorItem[]): Promise<boole
 
 export async function loadPersistedAlerts(): Promise<AlertRecord[]> {
   const backend = getStorageBackend();
-  if (backend === 'upstash-kv') return kvGet<AlertRecord[]>(KV_ALERTS_KEY, []);
+  if (backend === 'upstash-kv') {
+    const v6 = await kvGet<AlertRecord[]>(KV_ALERTS_KEY, []);
+    if (v6.length > 0) return v6;
+    return kvGet<AlertRecord[]>(KV_ALERTS_KEY_V5, []);
+  }
   if (backend === 'local-file') return localRead<AlertRecord[]>('alerts.json', []);
   return [];
 }
@@ -102,5 +115,20 @@ export async function savePersistedAlerts(alerts: AlertRecord[]): Promise<boolea
   const backend = getStorageBackend();
   if (backend === 'upstash-kv') return kvSet(KV_ALERTS_KEY, trimmed);
   if (backend === 'local-file') return localWrite('alerts.json', trimmed);
+  return false;
+}
+
+export async function loadPriceHistory(): Promise<PriceSnapshot[]> {
+  const backend = getStorageBackend();
+  if (backend === 'upstash-kv') return kvGet<PriceSnapshot[]>(KV_HISTORY_KEY, []);
+  if (backend === 'local-file') return localRead<PriceSnapshot[]>('price_history.json', []);
+  return [];
+}
+
+export async function savePriceHistory(snapshots: PriceSnapshot[]): Promise<boolean> {
+  const trimmed = snapshots.slice(-1500);
+  const backend = getStorageBackend();
+  if (backend === 'upstash-kv') return kvSet(KV_HISTORY_KEY, trimmed);
+  if (backend === 'local-file') return localWrite('price_history.json', trimmed);
   return false;
 }

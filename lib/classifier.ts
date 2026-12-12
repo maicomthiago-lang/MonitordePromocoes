@@ -1,4 +1,4 @@
-import type { DeliveryType } from './types.js';
+import type { DeliveryType, ItemType } from './types.js';
 
 const ACCOUNT_PATTERNS: RegExp[] = [
   /\bconta\s+(compartilhada|prim[aá]ria|secund[aá]ria|offline|steam|psn|xbox|epic|completa)\b/i,
@@ -7,6 +7,10 @@ const ACCOUNT_PATTERNS: RegExp[] = [
   /\bconta\s*[-:]\s*(steam|psn|xbox|offline|prim[aá]ria|secund[aá]ria)\b/i,
   /\b(prim[aá]ria|secund[aá]ria)\s+(ps4|ps5|psn|xbox)\b/i,
   /\bacesso\s+completo\s+(?:a|à)\s+conta\b/i
+];
+
+const SUBSCRIPTION_PATTERNS: RegExp[] = [
+  /\b(assinatura|mensalidade|plano\s+anual|plano\s+mensal|microsoft\s*365|office\s*365|game\s*pass|ps\s*plus|adobe\s*creative|spotify|netflix|nordvpn|expressvpn|surfshark|canva\s*pro)\b/i
 ];
 
 const KEY_PATTERNS: RegExp[] = [
@@ -31,17 +35,12 @@ const KEY_RESELLER_STORES = [
   'dlgamer',
   'noctre',
   'dreamgame',
-  'cheapshark'
+  'cheapshark',
+  'allkeyshop'
 ];
 
 const DIRECT_OFFICIAL_STORES = ['steam', 'epic games', 'epic', 'gog', 'ubisoft store', 'blizzard shop'];
 
-/**
- * Classifica o tipo de entrega da oferta:
- * - 'Conta': venda de conta de terceiros (compartilhada/primária/secundária/offline)
- * - 'Chave (Key)': código/chave/licença de ativação (revendedores autorizados ou menção explícita)
- * - 'Ativação Direta (Conta)': loja oficial onde a licença vai direto para a conta do comprador
- */
 export function detectDeliveryType(title: string, store: string, extraText = ''): DeliveryType {
   const combined = `${title || ''} ${extraText || ''}`;
 
@@ -57,6 +56,12 @@ export function detectDeliveryType(title: string, store: string, extraText = '')
     }
   }
 
+  for (const pattern of SUBSCRIPTION_PATTERNS) {
+    if (pattern.test(combined)) {
+      return 'Assinatura / Serviço';
+    }
+  }
+
   const normalizedStore = (store || '').trim().toLowerCase();
 
   if (KEY_RESELLER_STORES.some((s) => normalizedStore.includes(s))) {
@@ -67,5 +72,21 @@ export function detectDeliveryType(title: string, store: string, extraText = '')
     return 'Ativação Direta (Conta)';
   }
 
-  return 'Chave (Key)';
+  return 'Produto Físico';
+}
+
+export function deliveryTypeToItemType(delivery: DeliveryType): ItemType {
+  switch (delivery) {
+    case 'Chave (Key)':
+      return 'digital_key';
+    case 'Ativação Direta (Conta)':
+      return 'direct_activation';
+    case 'Conta':
+      return 'account';
+    case 'Assinatura / Serviço':
+      return 'subscription';
+    case 'Produto Físico':
+    default:
+      return 'physical';
+  }
 }

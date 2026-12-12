@@ -2,9 +2,10 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { scanMonitorItems } from '../lib/scanner.js';
 import { searchSources } from '../lib/search.js';
 import {
-  checkRateLimit,
+  checkRateLimitDistributed,
   getCorsOrigin,
   getSecurityHeaders,
+  isAuthorizedApiRequest,
   isAuthorizedCron
 } from '../lib/security.js';
 import {
@@ -51,11 +52,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const url = new URL(req.url || '/', `https://${hostHeader || 'localhost'}`);
   const pathname = url.pathname;
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
 
-  // Rate limiting básico por IP
   if (pathname !== '/api/health' && pathname !== '/api/cron') {
     const ip = getClientIp(req);
-    const limit = checkRateLimit(`${ip}:${pathname}`, 40, 60_000);
+    const limit = await checkRateLimitDistributed(`${ip}:${pathname}`, 40, 60_000);
     if (!limit.allowed) {
       res.setHeader('Retry-After', String(limit.retryAfterSec));
       return res.status(429).json({
@@ -68,9 +69,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const storage = getStorageBackend();
     return res.status(200).json({
       ok: true,
-      version: '5.1.0',
+      version: '6.0.0',
       runtime: 'Node.js / TypeScript (Vercel Serverless)',
       storage,
+      auth_required: Boolean(process.env.APP_API_TOKEN),
+      providers: {
+        url_extractor: true,
+        google_shopping_api: Boolean(process.env.SERPAPI_API_KEY || process.env.SEARCHAPI_KEY),
+        mercado_livre_oauth: Boolean(process.env.ML_ACCESS_TOKEN),
+        rss: true,
+        games: true
+      },
       notifications: {
         email: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD),
         telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN),
@@ -86,12 +95,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const msg = parsed.error.issues[0]?.message || 'Parâmetros de busca inválidos.';
       return res.status(400).json({ error: msg });
     }
-    const { term, sources, rss_feeds, currency, category } = parsed.data;
-    const result = await searchSources(term, sources, rss_feeds, currency, category);
+    const { term, product_url, sources, rss_feeds, currency, category, include_coupons } = parsed.data;
+    const result = await searchSources(term, sources, rss_feeds, currency, category, product_url, include_coupons);
     return res.status(200).json(result);
   }
 
   if (req.method === 'POST' && pathname === '/api/scan') {
+    if (!isAuthorizedApiRequest(authHeader)) {
+      return res.status(401).json({ error: 'Token de acesso inválido ou ausente.' });
+    }
     const parsed = scanRequestSchema.safeParse(req.body || {});
     if (!parsed.success) {
       const msg = parsed.error.issues[0]?.message || 'Payload de varredura inválido.';
@@ -103,6 +115,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   if (pathname === '/api/monitors') {
+    if (!isAuthorizedApiRequest(authHeader)) {
+      return res.status(401).json({ error: 'Token de acesso inválido ou ausente.' });
+    }
     const storage = getStorageBackend();
     if (req.method === 'GET') {
       const items = await loadPersistedMonitors();
@@ -127,7 +142,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   if (req.method === 'GET' && pathname === '/api/cron') {
-    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
     if (!isAuthorizedCron(authHeader)) {
       return res.status(401).json({ error: 'Não autorizado.' });
     }

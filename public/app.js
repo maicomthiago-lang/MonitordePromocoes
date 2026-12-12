@@ -176,7 +176,22 @@
     if (/\b(iphone|ipad|macbook|samsung\s*galaxy|xiaomi|notebook|laptop|smart\s*tv|kindle|playstation\s*5|xbox\s*series|nintendo\s*switch)\b/i.test(norm)) {
       return 'Eletrônicos';
     }
-    return 'Jogos';
+    if (/\b(air\s*fryer|fritadeira|geladeira|fogao|microondas|lavadora|aspirador|cafeteira|nespresso|ar\s*condicionado)\b/i.test(norm)) {
+      return 'Casa e Eletro';
+    }
+    if (/\b(tenis|sapato|camiseta|jaqueta|mochila|nike|adidas|asics|mizuno|bicicleta|whey|creatina)\b/i.test(norm)) {
+      return 'Moda e Esporte';
+    }
+    if (/\b(perfume|protetor\s*solar|shampoo|hidratante|maquiagem|barbeador|secador|fralda|vitamina)\b/i.test(norm)) {
+      return 'Saúde e Beleza';
+    }
+    if (/\b(livro|manga|quadrinhos|capa\s*dura)\b/i.test(norm)) {
+      return 'Livros';
+    }
+    if (/\b(elden\s*ring|hades|cyberpunk|gta|red\s*dead|witcher|hollow\s*knight|god\s*of\s*war|resident\s*evil|zelda|mario|ea\s*fc|fifa|call\s*of\s*duty|minecraft|diablo|steam\s*key)\b/i.test(norm)) {
+      return 'Jogos';
+    }
+    return 'Geral';
   }
 
   function detectDeliveryType(title, store, extraText) {
@@ -194,22 +209,32 @@
       return 'Chave (Key)';
     }
 
+    if (/\b(assinatura|mensalidade|plano\s+anual|plano\s+mensal|office\s*365|microsoft\s*365|game\s*pass|ps\s*plus|spotify|netflix)\b/i.test(combined)) {
+      return 'Assinatura / Serviço';
+    }
+
     var s = String(store || '').toLowerCase();
     if (s === 'steam' || s === 'gog' || s.indexOf('epic') !== -1) {
       return 'Ativação Direta (Conta)';
     }
-    return 'Chave (Key)';
+    return 'Produto Físico';
   }
 
   function formatDeliveryBadge(deliveryType) {
-    var dtype = deliveryType || 'Chave (Key)';
+    var dtype = deliveryType || 'Produto Físico';
     if (dtype === 'Conta') {
       return '<span class="tag account-badge">👤 Conta</span>';
     }
     if (dtype === 'Ativação Direta (Conta)') {
       return '<span class="tag direct-badge">⚡ Ativação Direta</span>';
     }
-    return '<span class="tag key-badge">🔑 Chave (Key)</span>';
+    if (dtype === 'Chave (Key)') {
+      return '<span class="tag key-badge">🔑 Chave (Key)</span>';
+    }
+    if (dtype === 'Assinatura / Serviço') {
+      return '<span class="tag direct-badge">🔄 Assinatura</span>';
+    }
+    return '<span class="tag">📦 Produto Físico</span>';
   }
 
   function formatCurrencySymbol(curr) {
@@ -223,22 +248,39 @@
   }
 
   // --- Fontes por categoria ---
+  var UNIVERSAL_RETAIL_SOURCES = [
+    { name: 'Google Shopping', defaultChecked: true },
+    { name: 'Mercado Livre', defaultChecked: true },
+    { name: 'Amazon', defaultChecked: true },
+    { name: 'Magazine Luiza', defaultChecked: true },
+    { name: 'KaBuM!', defaultChecked: true },
+    { name: 'Shopee', defaultChecked: true },
+    { name: 'Buscapé', defaultChecked: true },
+    { name: 'Sites de cupons', defaultChecked: true },
+    { name: 'Promobit (RSS)', defaultChecked: true }
+  ];
+
   var SOURCES_BY_CATEGORY = {
     Auto: [
       { name: 'Google Shopping', defaultChecked: true },
       { name: 'Mercado Livre', defaultChecked: true },
       { name: 'Amazon', defaultChecked: true },
+      { name: 'Magazine Luiza', defaultChecked: true },
       { name: 'KaBuM!', defaultChecked: true },
+      { name: 'Shopee', defaultChecked: true },
       { name: 'Buscapé', defaultChecked: true },
-      { name: 'Steam', defaultChecked: true },
-      { name: 'GOG', defaultChecked: true },
-      { name: 'Epic Games', defaultChecked: true },
-      { name: 'Nuuvem', defaultChecked: true },
-      { name: 'AllKeyShop', defaultChecked: true },
-      { name: 'CheapShark (USD)', defaultChecked: true },
+      { name: 'Steam', defaultChecked: false },
+      { name: 'GOG', defaultChecked: false },
+      { name: 'Epic Games', defaultChecked: false },
+      { name: 'CheapShark (USD)', defaultChecked: false },
       { name: 'Sites de cupons', defaultChecked: true },
-      { name: 'Promobit (RSS)', defaultChecked: false }
+      { name: 'Promobit (RSS)', defaultChecked: true }
     ],
+    Geral: UNIVERSAL_RETAIL_SOURCES,
+    'Casa e Eletro': UNIVERSAL_RETAIL_SOURCES,
+    'Moda e Esporte': UNIVERSAL_RETAIL_SOURCES,
+    'Saúde e Beleza': UNIVERSAL_RETAIL_SOURCES,
+    Livros: UNIVERSAL_RETAIL_SOURCES,
     Jogos: [
       { name: 'Steam', defaultChecked: true },
       { name: 'GOG', defaultChecked: true },
@@ -261,32 +303,9 @@
       { name: 'Sites de cupons', defaultChecked: true },
       { name: 'Promobit (RSS)', defaultChecked: true }
     ],
-    Hardware: [
-      { name: 'Google Shopping', defaultChecked: true },
-      { name: 'KaBuM!', defaultChecked: true },
-      { name: 'Mercado Livre', defaultChecked: true },
-      { name: 'Amazon', defaultChecked: true },
-      { name: 'Buscapé', defaultChecked: true },
-      { name: 'Sites de cupons', defaultChecked: true },
-      { name: 'Promobit (RSS)', defaultChecked: true }
-    ],
-    'Eletrônicos': [
-      { name: 'Google Shopping', defaultChecked: true },
-      { name: 'Mercado Livre', defaultChecked: true },
-      { name: 'Amazon', defaultChecked: true },
-      { name: 'KaBuM!', defaultChecked: true },
-      { name: 'Buscapé', defaultChecked: true },
-      { name: 'Sites de cupons', defaultChecked: true },
-      { name: 'Promobit (RSS)', defaultChecked: true }
-    ],
-    Outros: [
-      { name: 'Google Shopping', defaultChecked: true },
-      { name: 'Mercado Livre', defaultChecked: true },
-      { name: 'Amazon', defaultChecked: true },
-      { name: 'Buscapé', defaultChecked: true },
-      { name: 'Sites de cupons', defaultChecked: true },
-      { name: 'Promobit (RSS)', defaultChecked: true }
-    ]
+    Hardware: UNIVERSAL_RETAIL_SOURCES,
+    'Eletrônicos': UNIVERSAL_RETAIL_SOURCES,
+    Outros: UNIVERSAL_RETAIL_SOURCES
   };
 
   var CS_STORES = {
@@ -551,9 +570,10 @@
     return { offers: offers, errors: errors, detected_category: detected, usd_to_brl_rate: null };
   }
 
-  async function executeRealSearch(term, sources, currencyFilter, category) {
+  async function executeRealSearch(term, sources, currencyFilter, category, includeCoupons) {
     var currMode = currencyFilter || 'ALL';
     var catMode = category || 'Auto';
+    var wantsCoupons = Boolean(includeCoupons);
     var savedCfg = getConfig();
     if (window.location.protocol.startsWith('http')) {
       try {
@@ -565,6 +585,7 @@
             sources: sources,
             currency: currMode,
             category: catMode,
+            include_coupons: wantsCoupons,
             rss_feeds: savedCfg.rss_feeds || []
           })
         });
@@ -755,15 +776,35 @@
       var conditions = coupon.conditions
         ? '<div class="coupon-meta">' + escapeHtml(coupon.conditions) + '</div>'
         : '';
+      var estWithCoupon = (coupon.estimated_price_with_coupon && Number(coupon.estimated_price_with_coupon) > 0)
+        ? '<div class="coupon-meta" style="color:#86efac; font-weight:600;">Preço estimado com cupom: R$ ' +
+            escapeHtml(Number(coupon.estimated_price_with_coupon).toFixed(2)) +
+            (coupon.estimated_savings ? ' (economia extra de R$ ' + escapeHtml(Number(coupon.estimated_savings).toFixed(2)) + ')' : '') +
+          '</div>'
+        : '';
+      var validationLine = coupon.validation_summary
+        ? '<div class="coupon-meta" style="color:#93c5fd;">✔ ' + escapeHtml(coupon.validation_summary) + '</div>'
+        : '';
       return '<div class="coupon-result">' +
         '<div><strong>Cupom: <code>' + escapeHtml(coupon.code) + '</code></strong>' +
         discount +
         '<button type="button" class="btn btn-outline btn-sm coupon-copy" data-coupon-code="' + escapeHtml(coupon.code) + '">Copiar</button></div>' +
-        '<div>' + escapeHtml(coupon.title) + '</div>' + expiry + conditions +
+        '<div>' + escapeHtml(coupon.title) + '</div>' + estWithCoupon + validationLine + expiry + conditions +
         '<div class="coupon-meta">' + escapeHtml(coupon.status) + ' · Fonte: <a href="' + escapeHtml(sourceLink) + '" target="_blank" rel="noopener noreferrer">CupomDescontos.com</a></div>' +
         '<a href="' + escapeHtml(couponLink) + '" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Abrir loja e aplicar</a>' +
         '</div>';
     }).join('');
+
+    var insightBadge = '';
+    if (o.price_insight && o.price_insight.verdict && o.price_insight.verdict !== 'sem_historico') {
+      var insightClass = (o.price_insight.verdict === 'menor_historico' || o.price_insight.verdict === 'abaixo_media')
+        ? 'tag green'
+        : 'tag paused';
+      insightBadge = '<span class="' + insightClass + '">' + escapeHtml(o.price_insight.label) + '</span>';
+    }
+    var shippingBadge = o.shipping_info
+      ? '<span class="tag green">' + escapeHtml(o.shipping_info) + '</span>'
+      : '';
 
     return (
       '<div class="list-item">' +
@@ -775,6 +816,8 @@
               '<span class="tag">' + escapeHtml(o.store) + '</span>' +
               deliveryBadge +
               '<span class="tag">' + escapeHtml(o.currency || 'BRL') + '</span>' +
+              shippingBadge +
+              insightBadge +
             '</div>' +
             priceHtml +
           '</div>' +
@@ -819,13 +862,14 @@
       );
     }
 
-    if (!offers || !offers.length) {
+    var priced = (offers || []).filter(function (o) { return Number(o.price) > 0; });
+    var catalog = (offers || []).filter(function (o) { return Number(o.price) <= 0; });
+    var quickLinks = (meta && Array.isArray(meta.quick_links)) ? meta.quick_links : [];
+
+    if (!priced.length && !catalog.length && !quickLinks.length) {
       parts.push('<p style="color:var(--muted);">Nenhuma oferta compatível encontrada com os filtros selecionados.</p>');
       return parts.join('');
     }
-
-    var priced = offers.filter(function (o) { return Number(o.price) > 0; });
-    var catalog = offers.filter(function (o) { return Number(o.price) <= 0; });
 
     if (priced.length) {
       parts.push('<div class="section-divider">Ofertas com preço em tempo real (' + priced.length + ')</div>');
@@ -835,6 +879,27 @@
     if (catalog.length) {
       parts.push('<div class="section-divider">Links diretos de pesquisa nas lojas (' + catalog.length + ')</div>');
       parts.push(catalog.map(renderSingleOfferCard).join(''));
+    }
+
+    if (quickLinks.length) {
+      parts.push('<div class="section-divider">Pesquisa rápida em lojas (' + quickLinks.length + ')</div>');
+      parts.push(quickLinks.map(function (ql) {
+        var qlUrl = safeUrl(ql.url);
+        return (
+          '<div class="list-item">' +
+            '<div class="offer-left">' +
+              '<div>' +
+                '<strong>' + escapeHtml(ql.name) + '</strong>' +
+                '<div class="offer-meta">' +
+                  '<span class="tag">' + escapeHtml(ql.store) + '</span>' +
+                  '<span class="tag paused">' + escapeHtml(ql.reason || 'Busca direta') + '</span>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<a href="' + escapeHtml(qlUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Pesquisar na Loja ↗</a>' +
+          '</div>'
+        );
+      }).join(''));
     }
 
     return parts.join('');
@@ -1050,6 +1115,7 @@
         channels: channels.length ? channels : ['Painel'],
         destinations: { 'E-mail': email, Telegram: telegram, WhatsApp: whatsapp },
         frequency: frequency,
+        include_coupons: Boolean(document.getElementById('chk-item-coupons') && document.getElementById('chk-item-coupons').checked),
         active: wantsMonitor,
         created_at: new Date().toISOString(),
         last_checked: new Date().toISOString()
@@ -1079,7 +1145,8 @@
           if (first) {
             previewOut.innerHTML = renderOfferListHTML(first.offers, first.errors, {
               detected_category: first.detected_category,
-              usd_to_brl_rate: first.usd_to_brl_rate
+              usd_to_brl_rate: first.usd_to_brl_rate,
+              quick_links: first.quick_links
             });
             if (first.offers) {
               updateItemLastOffer(newItem.id, first.offers);
@@ -1092,11 +1159,12 @@
             }
           }
         } else {
-          var searchRes = await executeRealSearch(name, sources, currency_filter, category);
+          var searchRes = await executeRealSearch(name, sources, currency_filter, category, newItem.include_coupons);
           updateItemLastOffer(newItem.id, searchRes.offers);
           previewOut.innerHTML = renderOfferListHTML(searchRes.offers, searchRes.errors, {
             detected_category: searchRes.detected_category,
-            usd_to_brl_rate: searchRes.usd_to_brl_rate
+            usd_to_brl_rate: searchRes.usd_to_brl_rate,
+            quick_links: searchRes.quick_links
           });
         }
       } finally {
@@ -1201,11 +1269,12 @@
         previewCard.style.display = 'block';
         previewOut.innerHTML = '<p style="color:var(--muted);">Consultando ofertas para "' + escapeHtml(item.name) + '"...</p>';
         try {
-          var res = await executeRealSearch(item.name, item.sources, item.currency_filter || 'ALL', item.category || 'Auto');
+          var res = await executeRealSearch(item.name, item.sources, item.currency_filter || 'ALL', item.category || 'Auto', item.include_coupons);
           updateItemLastOffer(item.id, res.offers);
           previewOut.innerHTML = renderOfferListHTML(res.offers, res.errors, {
             detected_category: res.detected_category,
-            usd_to_brl_rate: res.usd_to_brl_rate
+            usd_to_brl_rate: res.usd_to_brl_rate,
+            quick_links: res.quick_links
           });
         } finally {
           btn.disabled = false;
@@ -1390,11 +1459,13 @@
     btnRunSearch.textContent = sources.length ? 'Buscando nas fontes marcadas...' : 'Pesquisando na internet...';
     out.innerHTML = '<p style="color:var(--muted);">Consultando fontes compatíveis para "' + escapeHtml(term) + '"...</p>';
 
+    var wantsCoupons = Boolean(document.getElementById('chk-search-coupons') && document.getElementById('chk-search-coupons').checked);
     try {
-      var data = await executeRealSearch(term, sources, currFilter, category);
+      var data = await executeRealSearch(term, sources, currFilter, category, wantsCoupons);
       out.innerHTML = renderOfferListHTML(data.offers, data.errors, {
         detected_category: data.detected_category,
-        usd_to_brl_rate: data.usd_to_brl_rate
+        usd_to_brl_rate: data.usd_to_brl_rate,
+        quick_links: data.quick_links
       });
     } finally {
       btnRunSearch.disabled = false;
