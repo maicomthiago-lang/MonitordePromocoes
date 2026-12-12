@@ -4,7 +4,19 @@ import { qualifies, searchSources } from './search.js';
 import { buildAlertDedupKey, isValidEmail } from './security.js';
 import type { AlertRecord, MonitorItem, ProductCategory, RuntimeConfig, ScanItemResult } from './types.js';
 
-const VALID_CATEGORIES = new Set<ProductCategory>(['Auto', 'Jogos', 'Software', 'Hardware', 'Eletrônicos', 'Outros']);
+const VALID_CATEGORIES = new Set<ProductCategory>([
+  'Auto',
+  'Geral',
+  'Jogos',
+  'Software',
+  'Hardware',
+  'Eletrônicos',
+  'Casa e Eletro',
+  'Moda e Esporte',
+  'Saúde e Beleza',
+  'Livros',
+  'Outros'
+]);
 
 function toProductCategory(raw?: string): ProductCategory {
   if (raw && VALID_CATEGORIES.has(raw as ProductCategory)) {
@@ -31,6 +43,7 @@ export async function scanMonitorItems(
         item_id: item.id,
         item: item.name,
         offers: [],
+        quick_links: [],
         alerts: [],
         errors: ['Monitoramento ativo exige um e-mail válido cadastrado.'],
         usd_to_brl_rate: null
@@ -38,12 +51,14 @@ export async function scanMonitorItems(
       continue;
     }
 
-    const { offers, errors, usd_to_brl_rate, detected_category } = await searchSources(
+    const { offers, quick_links, errors, usd_to_brl_rate, detected_category } = await searchSources(
       item.name,
       item.sources,
       extraFeeds,
       item.currency_filter || 'ALL',
-      toProductCategory(item.category)
+      toProductCategory(item.category),
+      item.product_url,
+      Boolean(item.include_coupons)
     );
 
     const triggeredAlerts: AlertRecord[] = [];
@@ -71,6 +86,7 @@ export async function scanMonitorItems(
       item_id: item.id,
       item: item.name,
       offers,
+      quick_links,
       alerts: triggeredAlerts,
       errors,
       usd_to_brl_rate,

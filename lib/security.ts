@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import type { Offer } from './types.js';
 
 const PRIVATE_IPV4_RANGES: Array<(parts: number[]) => boolean> = [
@@ -103,6 +104,29 @@ export function validateExternalFetchUrl(rawUrl: unknown): string | null {
 }
 
 /**
+ * Validação SSRF completa com resolução DNS (protege contra DNS Rebinding / domínios
+ * públicos que resolvem para 127.0.0.1, 169.254.169.254 ou faixas privadas).
+ */
+export async function validateExternalFetchUrlWithDns(rawUrl: unknown): Promise<string | null> {
+  const safe = validateExternalFetchUrl(rawUrl);
+  if (!safe) return null;
+
+  try {
+    const parsed = new URL(safe);
+    const records = await dns.lookup(parsed.hostname, { all: true, verbatim: true });
+    if (!records.length) return null;
+    for (const rec of records) {
+      if (isPrivateOrInternalHost(rec.address)) {
+        return null;
+      }
+    }
+    return safe;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Converte string de preço de formatos BRL ("1.299,90", "59,90")
  * e USD ("19.99", "1,299.99", "19,99") corretamente para number.
  */
@@ -116,19 +140,15 @@ export function parsePriceString(raw: string, preferUsd = false): number {
   const hasDot = cleaned.includes('.');
 
   if (hasComma && hasDot) {
-    // O último separador indica a casa decimal
     if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
-      // Formato BR: 1.299,90
       return Number.parseFloat(cleaned.replace(/\./g, '').replace(',', '.'));
     }
-    // Formato US: 1,299.99
     return Number.parseFloat(cleaned.replace(/,/g, ''));
   }
 
   if (hasComma) {
     const parts = cleaned.split(',');
     const last = parts[parts.length - 1] || '';
-    // Ex.: 1,299 em USD vs 59,90 em BRL
     if (parts.length === 2 && last.length === 3 && preferUsd) {
       return Number.parseFloat(cleaned.replace(/,/g, ''));
     }
@@ -141,7 +161,6 @@ export function parsePriceString(raw: string, preferUsd = false): number {
   if (hasDot) {
     const parts = cleaned.split('.');
     const last = parts[parts.length - 1] || '';
-    // Ex.: 1.299 (milhar em BRL) vs 19.99 (decimal em USD/API)
     if (parts.length > 2) {
       return Number.parseFloat(cleaned.replace(/\./g, ''));
     }
@@ -175,11 +194,14 @@ interface RateBucket {
 
 const rateBuckets = new Map<string, RateBucket>();
 
-export function checkRateLimit(key: string, maxRequests = 40, windowMs = 60_000): { allowed: boolean; remaining: number; retryAfterSec: number } {
+export function checkRateLimit(
+  key: string,
+  maxRequests = 40,
+  windowMs = 60_000
+): { allowed: boolean; remaining: number; retryAfterSec: number } {
   const now = Date.now();
   const existing = rateBuckets.get(key);
 
-  // Limpeza oportunista para evitar crescimento infinito de memória
   if (rateBuckets.size > 1000) {
     for (const [k, v] of rateBuckets.entries()) {
       if (v.resetAt <= now) rateBuckets.delete(k);
@@ -205,6 +227,61 @@ export function checkRateLimit(key: string, maxRequests = 40, windowMs = 60_000)
     remaining: Math.max(0, maxRequests - existing.count),
     retryAfterSec: 0
   };
+}
+
+/**
+ * Rate limiting distribuído via Upstash Redis REST (quando configurado),
+ * com fallback automático para memória local.
+ */
+export async function checkRateLimitDistributed(
+  key: string,
+  maxRequests = 40,
+  windowMs = 60_000
+): Promise<{ allowed: boolean; remaining: number; retryAfterSec: number }> {
+  const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').trim().replace(/\/$/, '');
+  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '').trim();
+
+  if (!url || !token) {
+    return checkRateLimit(key, maxRequests, windowMs);
+  }
+
+  const windowSec = Math.max(1, Math.ceil(windowMs / 1000));
+  const bucketId = Math.floor(Date.now() / windowMs);
+  const redisKey = `rl:v6:${crypto.createHash('sha256').update(key).digest('hex').slice(0, 20)}:${bucketId}`;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2_000);
+    try {
+      const res = await fetch(`${url}/pipeline`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify([
+          ['INCR', redisKey],
+          ['EXPIRE', redisKey, windowSec]
+        ]),
+        signal: controller.signal
+      });
+      if (!res.ok) return checkRateLimit(key, maxRequests, windowMs);
+      const data = (await res.json()) as Array<{ result?: number }>;
+      const count = Number(data?.[0]?.result ?? 1);
+      if (count > maxRequests) {
+        return { allowed: false, remaining: 0, retryAfterSec: windowSec };
+      }
+      return {
+        allowed: true,
+        remaining: Math.max(0, maxRequests - count),
+        retryAfterSec: 0
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return checkRateLimit(key, maxRequests, windowMs);
+  }
 }
 
 export function getSecurityHeaders(): Record<string, string> {
@@ -244,13 +321,37 @@ export function getCorsOrigin(requestOrigin?: string, host?: string): string {
   return '';
 }
 
-export function isAuthorizedCron(authHeader?: string): boolean {
-  const secret = (process.env.CRON_SECRET || '').trim();
-  if (!secret) return true;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
-  const provided = authHeader.slice('Bearer '.length).trim();
-  const a = Buffer.from(secret);
+function timingSafeCompare(expected: string, provided: string): boolean {
+  const a = Buffer.from(expected);
   const b = Buffer.from(provided);
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Valida autorização do endpoint /api/cron.
+ * Fail-closed em produção (VERCEL=1 ou NODE_ENV=production): exige CRON_SECRET configurado.
+ */
+export function isAuthorizedCron(authHeader?: string): boolean {
+  const secret = (process.env.CRON_SECRET || '').trim();
+  const isProd = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
+
+  if (!secret) {
+    return !isProd;
+  }
+
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice('Bearer '.length).trim();
+  return timingSafeCompare(secret, provided);
+}
+
+/**
+ * Protege rotas sensíveis (/api/monitors, /api/scan) quando APP_API_TOKEN estiver configurado.
+ */
+export function isAuthorizedApiRequest(authHeader?: string): boolean {
+  const token = (process.env.APP_API_TOKEN || '').trim();
+  if (!token) return true;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice('Bearer '.length).trim();
+  return timingSafeCompare(token, provided);
 }

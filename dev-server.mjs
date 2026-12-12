@@ -11,9 +11,10 @@ if (!process.env.LOCAL_STORAGE_FILE) {
 import { scanMonitorItems } from './dist/lib/scanner.js';
 import { searchSources } from './dist/lib/search.js';
 import {
-  checkRateLimit,
+  checkRateLimitDistributed,
   getCorsOrigin,
   getSecurityHeaders,
+  isAuthorizedApiRequest,
   isAuthorizedCron
 } from './dist/lib/security.js';
 import {
@@ -98,11 +99,10 @@ export function createAppServer() {
       return res.end();
     }
 
-    // Rotas da API
     if (pathname.startsWith('/api/')) {
       if (pathname !== '/api/health' && pathname !== '/api/cron') {
         const ip = req.socket?.remoteAddress || 'local';
-        const limit = checkRateLimit(`${ip}:${pathname}`, 60, 60_000);
+        const limit = await checkRateLimitDistributed(`${ip}:${pathname}`, 60, 60_000);
         if (!limit.allowed) {
           return sendJson(
             res,
@@ -120,9 +120,17 @@ export function createAppServer() {
             200,
             {
               ok: true,
-              version: '5.1.0',
-              runtime: 'Node.js Local (Shared Core v5.1)',
+              version: '6.0.0',
+              runtime: 'Node.js Local (Universal Core v6.0)',
               storage: getStorageBackend(),
+              auth_required: Boolean(process.env.APP_API_TOKEN),
+              providers: {
+                url_extractor: true,
+                google_shopping_api: Boolean(process.env.SERPAPI_API_KEY || process.env.SEARCHAPI_KEY),
+                mercado_livre_oauth: Boolean(process.env.ML_ACCESS_TOKEN),
+                rss: true,
+                games: true
+              },
               notifications: {
                 email: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD),
                 telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN),
@@ -140,12 +148,15 @@ export function createAppServer() {
           if (!parsed.success) {
             return sendJson(res, 400, { error: parsed.error.issues[0]?.message || 'Busca inválida.' }, corsHeaders);
           }
-          const { term, sources, rss_feeds, currency, category } = parsed.data;
-          const result = await searchSources(term, sources, rss_feeds, currency, category);
+          const { term, product_url, sources, rss_feeds, currency, category, include_coupons } = parsed.data;
+          const result = await searchSources(term, sources, rss_feeds, currency, category, product_url, include_coupons);
           return sendJson(res, 200, result, corsHeaders);
         }
 
         if (req.method === 'POST' && pathname === '/api/scan') {
+          if (!isAuthorizedApiRequest(req.headers.authorization)) {
+            return sendJson(res, 401, { error: 'Token de acesso inválido ou ausente.' }, corsHeaders);
+          }
           const body = await readJsonBody(req);
           const parsed = scanRequestSchema.safeParse(body);
           if (!parsed.success) {
@@ -157,6 +168,9 @@ export function createAppServer() {
         }
 
         if (pathname === '/api/monitors') {
+          if (!isAuthorizedApiRequest(req.headers.authorization)) {
+            return sendJson(res, 401, { error: 'Token de acesso inválido ou ausente.' }, corsHeaders);
+          }
           const storage = getStorageBackend();
           if (req.method === 'GET') {
             const items = await loadPersistedMonitors();
@@ -214,7 +228,6 @@ export function createAppServer() {
       }
     }
 
-    // Servir arquivos estáticos da pasta public/ com proteção contra Path Traversal
     let decodedRawPath = '';
     try {
       decodedRawPath = decodeURIComponent((req.url || '/').split('?')[0]);
@@ -239,7 +252,6 @@ export function createAppServer() {
 
     let filePath = candidate;
     if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-      // Para assets que não existem (ex.: .js/.css/.svg), retorna 404 real em vez de HTML
       const extReq = path.extname(relPath);
       if (extReq && extReq !== '.html') {
         res.writeHead(404, getSecurityHeaders());
@@ -266,6 +278,6 @@ export function createAppServer() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const server = createAppServer();
   server.listen(PORT, '127.0.0.1', () => {
-    console.log(`Monitor de Promoções 5.1 rodando em http://127.0.0.1:${PORT}`);
+    console.log(`Monitor de Promoções 6.0 rodando em http://127.0.0.1:${PORT}`);
   });
 }

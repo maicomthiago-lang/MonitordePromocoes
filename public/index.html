@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Monitor de Promoções 5.1</title>
+  <title>Monitor de Promoções 6.0</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <meta name="theme-color" content="#0f1623" />
@@ -55,17 +55,22 @@
 
         <div class="grid-4">
           <div class="field">
-            <label for="item-name">Produto, software ou jogo</label>
-            <input id="item-name" type="text" maxlength="120" placeholder="Ex.: Hades, Windows 11, RTX 4070" />
+            <label for="item-name">Produto, serviço, jogo ou URL da loja</label>
+            <input id="item-name" type="text" maxlength="1000" placeholder="Ex.: Air Fryer, iPhone 16, Windows 11, Hades ou https://..." />
           </div>
           <div class="field">
             <label for="item-category">Categoria</label>
             <select id="item-category">
               <option value="Auto" selected>Auto (Detectar)</option>
-              <option value="Jogos">Jogos</option>
-              <option value="Software">Software</option>
-              <option value="Hardware">Hardware</option>
+              <option value="Geral">Geral (Qualquer produto)</option>
               <option value="Eletrônicos">Eletrônicos</option>
+              <option value="Hardware">Hardware</option>
+              <option value="Casa e Eletro">Casa e Eletro</option>
+              <option value="Moda e Esporte">Moda e Esporte</option>
+              <option value="Saúde e Beleza">Saúde e Beleza</option>
+              <option value="Livros">Livros</option>
+              <option value="Software">Software</option>
+              <option value="Jogos">Jogos</option>
               <option value="Outros">Outros</option>
             </select>
           </div>
@@ -96,6 +101,12 @@
               <option value="A cada 6 horas">A cada 6 horas</option>
               <option value="Uma vez por dia">Uma vez por dia</option>
             </select>
+          </div>
+          <div class="field" style="display:flex; align-items:flex-end;">
+            <label class="check-item" style="margin-bottom:8px;">
+              <input type="checkbox" id="chk-item-coupons" />
+              <span>🎟️ Buscar e validar cupons no produto</span>
+            </label>
           </div>
         </div>
 
@@ -146,7 +157,7 @@
         </fieldset>
 
         <p class="helper-text">
-          A busca aplica filtro de relevância para evitar resultados falsos (como jogos com "for Windows 11" ao buscar <strong>Windows 11</strong>), converte USD para R$ estimado em tempo real e classifica cada oferta como <strong>🔑 Chave (Key)</strong>, <strong>⚡ Ativação Direta</strong> ou <strong>👤 Conta</strong>.
+          Pesquise qualquer produto, serviço ou cole a <strong>URL direta de qualquer loja</strong> (extração via Schema.org / OpenGraph). O monitor detecta a categoria automaticamente, compara com o <strong>histórico de preços</strong> e classifica <strong>📦 Produto Físico</strong>, <strong>🔄 Assinatura</strong>, <strong>🔑 Chave (Key)</strong>, <strong>⚡ Ativação Direta</strong> ou <strong>👤 Conta</strong>.
         </p>
 
         <div class="action-row">
@@ -182,17 +193,22 @@
         </div>
         <div class="grid-4">
           <div class="field">
-            <label for="search-term">Nome do produto, software ou jogo</label>
-            <input id="search-term" type="text" maxlength="120" placeholder="Ex.: Windows 11, Hades, Cyberpunk 2077" />
+            <label for="search-term">Nome do produto, serviço, jogo ou URL da loja</label>
+            <input id="search-term" type="text" maxlength="1000" placeholder="Ex.: Air Fryer, Tênis Nike, Windows 11, Hades ou https://..." />
           </div>
           <div class="field">
             <label for="search-category">Categoria</label>
             <select id="search-category">
               <option value="Auto" selected>Automático (Livre)</option>
-              <option value="Jogos">Jogos</option>
-              <option value="Software">Software / Licenças</option>
-              <option value="Hardware">Hardware</option>
+              <option value="Geral">Geral (Qualquer produto)</option>
               <option value="Eletrônicos">Eletrônicos</option>
+              <option value="Hardware">Hardware</option>
+              <option value="Casa e Eletro">Casa e Eletro</option>
+              <option value="Moda e Esporte">Moda e Esporte</option>
+              <option value="Saúde e Beleza">Saúde e Beleza</option>
+              <option value="Livros">Livros</option>
+              <option value="Software">Software / Licenças</option>
+              <option value="Jogos">Jogos</option>
               <option value="Outros">Outros</option>
             </select>
           </div>
@@ -208,8 +224,12 @@
             <button type="button" id="btn-run-search" class="btn btn-primary" style="width:100%;">Buscar nas lojas</button>
           </div>
         </div>
-        <div class="source-actions">
+        <div class="source-actions" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
           <button type="button" id="btn-toggle-all-search-sources" class="btn btn-outline btn-sm">Marcar todas</button>
+          <label class="check-item">
+            <input type="checkbox" id="chk-search-coupons" />
+            <span>🎟️ Buscar e validar cupons no produto</span>
+          </label>
         </div>
         <div id="search-chips-container" class="source-chips" style="margin-bottom: 18px;"></div>
         <div id="search-output"></div>

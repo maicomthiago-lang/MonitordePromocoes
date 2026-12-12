@@ -1,27 +1,8 @@
 import type { ProductCategory } from './types.js';
 
 const STOPWORDS = new Set([
-  'de',
-  'da',
-  'do',
-  'das',
-  'dos',
-  'e',
-  'a',
-  'o',
-  'as',
-  'os',
-  'em',
-  'para',
-  'por',
-  'com',
-  'the',
-  'of',
-  'and',
-  'for',
-  'to',
-  'in',
-  'on'
+  'de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o', 'as', 'os',
+  'em', 'para', 'por', 'com', 'the', 'of', 'and', 'for', 'to', 'in', 'on'
 ]);
 
 const SOFTWARE_PATTERNS: RegExp[] = [
@@ -30,30 +11,46 @@ const SOFTWARE_PATTERNS: RegExp[] = [
   /\bmicrosoft\s*365\b/i,
   /\b(adobe|photoshop|illustrator|premiere|acrobat|lightroom|coreldraw|autocad|solidworks)\b/i,
   /\b(antiv[ií]rus|kaspersky|norton|bitdefender|mcafee|avast|eset|malwarebytes)\b/i,
-  /\b(vmware|parallels|jetbrains|nordvpn|expressvpn|surfshark|canva\s*pro|chatgpt|copilot)\b/i,
+  /\b(vmware|parallels|jetbrains|nordvpn|expressvpn|surfshark|canva\s*pro|chatgpt|copilot|claude)\b/i,
   /\b(licen[çc]a\s+digital|chave\s+windows|serial\s+windows|sistema\s+operacional)\b/i
 ];
 
 const HARDWARE_PATTERNS: RegExp[] = [
   /\b(rtx|gtx|rx|radeon)\s*\d{3,4}\b/i,
-  /\b(ryzen\s*[3579]|core\s*i[3579]|xeon|threadripper)\b/i,
+  /\b(ryzen\s*[3579]|core\s*i[3579]|core\s*ultra|xeon|threadripper)\b/i,
   /\b(ssd|nvme|hd\s*externo|ddr[45]|mem[óo]ria\s*ram|placa\s*de\s*v[ií]deo|placa\s*m[ãa]e)\b/i,
   /\b(water\s*cooler|fonte\s*\d+w|gabinete|monitor\s*gamer|teclado\s*mec[âa]nico|mouse\s*gamer|headset)\b/i
 ];
 
 const ELECTRONICS_PATTERNS: RegExp[] = [
-  /\b(iphone|ipad|macbook|airpods|apple\s*watch|samsung\s*galaxy|xiaomi|redmi|motorola|moto\s*g)\b/i,
-  /\b(notebook|laptop|ultrabook|smart\s*tv|tv\s*4k|oled|qled|kindle|alexa|echo\s*dot|chromecast)\b/i,
-  /\b(playstation\s*5|ps5\s*console|xbox\s*series|nintendo\s*switch|steam\s*deck|rog\s*ally)\b/i
+  /\b(iphone|ipad|macbook|airpods|apple\s*watch|samsung\s*galaxy|xiaomi|redmi|poco|motorola|moto\s*g|pixel\s*\d)\b/i,
+  /\b(notebook|laptop|ultrabook|smart\s*tv|tv\s*4k|oled|qled|kindle|alexa|echo\s*dot|chromecast|fone\s*bluetooth|caixa\s*de\s*som|jbl)\b/i,
+  /\b(playstation\s*5|ps5\s*console|xbox\s*series|nintendo\s*switch|steam\s*deck|rog\s*ally|c[âa]mera|gopro|drone)\b/i
 ];
 
-/**
- * Normaliza texto para comparação semântica:
- * - Remove acentos (NFD)
- * - Converte para minúsculas
- * - Separa fronteiras letra<->número (ex.: "Windows11" -> "windows 11", "RTX4070" -> "rtx 4070")
- * - Remove pontuação
- */
+const HOME_APPLIANCE_PATTERNS: RegExp[] = [
+  /\b(air\s*fryer|fritadeira|geladeira|refrigerador|fog[ãa]o|cooktop|microondas|micro-ondas|lavadora|m[áa]quina\s*de\s*lavar|lava\s*e\s*seca|lava\s*lou[çc]as)\b/i,
+  /\b(aspirador|rob[ôo]\s*aspirador|cafeteira|nespresso|liquidificador|batedeira|ventilador|ar\s*condicionado|purificador|panelas?|colch[ãa]o|sof[áa]|cadeira\s*ergon[ôo]mica)\b/i
+];
+
+const FASHION_SPORT_PATTERNS: RegExp[] = [
+  /\b(t[êe]nis|sapato|bota|sand[áa]lia|chinelo|camiseta|jaqueta|moletom|cal[çc]a|jeans|vestido|mochila|bolsa|rel[óo]gio)\b/i,
+  /\b(nike|adidas|asics|mizuno|new\s*balance|puma|olympikus|vans|converse|oakley|bicicleta|esteira|halter|creatina|whey\s*protein)\b/i
+];
+
+const HEALTH_BEAUTY_PATTERNS: RegExp[] = [
+  /\b(perfume|eau\s*de\s*parfum|col[ôo]nia|protetor\s*solar|shampoo|condicionador|hidratante|s[ée]rum|maquiagem|barbeador|escova\s*secadora|secador\s*de\s*cabelo|chapinha|fralda|vitamina)\b/i
+];
+
+const BOOKS_PATTERNS: RegExp[] = [
+  /\b(livro|box\s*de\s*livros|mang[áa]|hq|quadrinhos|kindle\s*edition|capa\s*dura|capa\s*comum)\b/i
+];
+
+const GAME_PATTERNS: RegExp[] = [
+  /\b(elden\s*ring|hades|cyberpunk\s*2077|gta\s*(v|5|6|vi)|grand\s*theft\s*auto|red\s*dead|the\s*witcher|hollow\s*knight|god\s*of\s*war|resident\s*evil|final\s*fantasy|zelda|super\s*mario|ea\s*fc|fifa\s*\d{2}|call\s*of\s*duty|baldurs?\s*gate|dark\s*souls|sekiro|bloodborne|minecraft|diablo|stardew\s*valley|palworld|helldivers|silksong|monster\s*hunter|assassin'?s\s*creed|forza|gran\s*turismo|mortal\s*kombat|street\s*fighter|tekken|persona\s*\d|metaphor|black\s*myth|wukong|hogwarts\s*legacy|spider[-\s]*man|last\s*of\s*us|ghost\s*of\s*tsushima|doom|skyrim|fallout|starfield|civilization|age\s*of\s*empires|counter[-\s]*strike|valorant)\b/i,
+  /\b(jogo\s+ps[45]|jogo\s+xbox|jogo\s+switch|game\s+pc|steam\s+key|dlc|game\s+pass|ps\s*plus)\b/i
+];
+
 export function normalizeForSearch(text: string): string {
   return String(text || '')
     .normalize('NFD')
@@ -73,24 +70,26 @@ export function extractSearchTokens(term: string): string[] {
   return filtered.length > 0 ? filtered : all;
 }
 
+/**
+ * Detecta a categoria do termo pesquisado sem presumir "Jogos" como fallback.
+ * Produtos genéricos caem em "Geral" para pesquisar em todo o varejo.
+ */
 export function detectQueryCategory(term: string): Exclude<ProductCategory, 'Auto'> {
   const normalized = normalizeForSearch(term);
-  if (SOFTWARE_PATTERNS.some((re) => re.test(normalized) || re.test(term))) {
-    return 'Software';
-  }
-  if (HARDWARE_PATTERNS.some((re) => re.test(normalized) || re.test(term))) {
-    return 'Hardware';
-  }
-  if (ELECTRONICS_PATTERNS.some((re) => re.test(normalized) || re.test(term))) {
-    return 'Eletrônicos';
-  }
-  return 'Jogos';
+  if (SOFTWARE_PATTERNS.some((re) => re.test(normalized) || re.test(term))) return 'Software';
+  if (HARDWARE_PATTERNS.some((re) => re.test(normalized) || re.test(term))) return 'Hardware';
+  if (ELECTRONICS_PATTERNS.some((re) => re.test(normalized) || re.test(term))) return 'Eletrônicos';
+  if (HOME_APPLIANCE_PATTERNS.some((re) => re.test(normalized) || re.test(term))) return 'Casa e Eletro';
+  if (FASHION_SPORT_PATTERNS.some((re) => re.test(normalized) || re.test(term))) return 'Moda e Esporte';
+  if (HEALTH_BEAUTY_PATTERNS.some((re) => re.test(normalized) || re.test(term))) return 'Saúde e Beleza';
+  if (BOOKS_PATTERNS.some((re) => re.test(normalized) || re.test(term))) return 'Livros';
+  if (GAME_PATTERNS.some((re) => re.test(normalized) || re.test(term))) return 'Jogos';
+  return 'Geral';
 }
 
 function tokenMatchesTitleTokens(searchToken: string, titleTokens: string[]): boolean {
   for (const t of titleTokens) {
     if (t === searchToken) return true;
-    // Permite plural simples apenas para palavras alfabéticas com >= 4 letras
     if (/^[a-z]{4,}$/.test(searchToken)) {
       if (t === `${searchToken}s` || searchToken === `${t}s`) return true;
     }
@@ -102,13 +101,8 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * Detecta falsos positivos do tipo "Absolute Skat for Windows 11" ou "Capa para iPhone 15",
- * onde o termo buscado aparece apenas após preposições de compatibilidade ("for", "para", "on").
- */
 function isCompatibilityOnlyMention(normTitle: string, normTerm: string): boolean {
   if (!normTerm) return false;
-  // Se o próprio usuário buscou "para" ou "for" (ex.: "capa para iphone"), não bloqueia
   if (/\b(for|para|compativel|compatible)\b/.test(normTerm)) {
     return false;
   }
@@ -119,18 +113,12 @@ function isCompatibilityOnlyMention(normTitle: string, normTerm: string): boolea
     return false;
   }
 
-  // Se o título também menciona o termo fora da cláusula "for/para <termo>", mantém
   const stripped = normTitle.replace(compatRegex, ' ').replace(/\s+/g, ' ').trim();
   const strippedTokens = stripped.split(' ').filter(Boolean);
   const queryTokens = extractSearchTokens(normTerm);
   return !queryTokens.every((qTok) => tokenMatchesTitleTokens(qTok, strippedTokens));
 }
 
-/**
- * Verifica se o título de uma oferta realmente corresponde ao termo pesquisado.
- * - Exige que TODOS os tokens relevantes do termo apareçam como palavras distintas.
- * - Rejeita falsos positivos como "Absolute Skat for Windows 11" quando a busca é "windows 11".
- */
 export function matchesSearchTerm(offerTitle: string, searchTerm: string): boolean {
   const queryTokens = extractSearchTokens(searchTerm);
   if (queryTokens.length === 0) return true;
@@ -153,9 +141,6 @@ export function matchesSearchTerm(offerTitle: string, searchTerm: string): boole
   return true;
 }
 
-/**
- * Calcula pontuação de relevância (0 a 115) para ordenar ofertas mais aderentes no topo.
- */
 export function scoreOfferRelevance(offerTitle: string, searchTerm: string): number {
   if (!matchesSearchTerm(offerTitle, searchTerm)) return 0;
 

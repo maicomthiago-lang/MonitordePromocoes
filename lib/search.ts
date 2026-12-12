@@ -1,8 +1,29 @@
 import { XMLParser } from 'fast-xml-parser';
-import { detectDeliveryType } from './classifier.js';
-import { detectQueryCategory, matchesSearchTerm, normalizeForSearch, scoreOfferRelevance } from './relevance.js';
+import { deliveryTypeToItemType, detectDeliveryType } from './classifier.js';
+import { enrichOffersWithPriceHistory } from './history.js';
+import { fetchJson, fetchTextSafe } from './providers/base.js';
+import { buscapeSearch } from './providers/buscape.js';
+import {
+  attachValidatedCouponsToOffers,
+  filterActiveStoreCoupons,
+  filterCouponsForProduct,
+  type CouponApiRecord
+} from './providers/coupons.js';
+import { googleShoppingSearch } from './providers/google-shopping.js';
+import { extractOfferFromUrl } from './providers/url-extractor.js';
+import { detectQueryCategory, matchesSearchTerm, scoreOfferRelevance } from './relevance.js';
 import { cleanHttpUrl, parsePriceString, validateExternalFetchUrl } from './security.js';
-import type { Coupon, CurrencyFilter, MonitorItem, Offer, ProductCategory, RssFeedConfig } from './types.js';
+import type {
+  CurrencyFilter,
+  MonitorItem,
+  Offer,
+  ProductCategory,
+  QuickLink,
+  RssFeedConfig,
+  SearchResponse
+} from './types.js';
+
+export { filterActiveStoreCoupons, filterCouponsForProduct, type CouponApiRecord };
 
 export const CS_STORES: Record<string, string> = {
   '1': 'Steam',
@@ -28,13 +49,14 @@ export const CS_STORES: Record<string, string> = {
 
 const GAME_ONLY_SOURCES = new Set(['Steam', 'Epic Games', 'GOG', 'Nuuvem', 'CheapShark (USD)', 'CheapShark']);
 
-const NON_GAME_DEFAULT_SOURCES = [
+const UNIVERSAL_DEFAULT_SOURCES = [
   'Google Shopping',
   'Mercado Livre',
   'Amazon',
+  'Magazine Luiza',
   'KaBuM!',
+  'Shopee',
   'Buscapé',
-  'AllKeyShop',
   'Sites de cupons',
   'Promobit (RSS)'
 ];
@@ -47,202 +69,6 @@ const xmlParser = new XMLParser({
 });
 
 let cachedUsdRate: { rate: number; expiresAt: number } | null = null;
-const couponCache = new Map<string, { coupons: Coupon[]; expiresAt: number }>();
-
-export type CouponApiRecord = {
-  code?: string | null;
-  title?: string;
-  store_name?: string | null;
-  discount_percent?: number | null;
-  discount_fixed?: number | null;
-  expires_at?: string | null;
-  expires_at_brt?: string | null;
-  conditions?: string | null;
-  source?: string;
-  url?: string;
-  source_url?: string;
-};
-
-export function filterActiveStoreCoupons(
-  records: CouponApiRecord[],
-  storeName: string,
-  now = Date.now()
-): Coupon[] {
-  const key = normalizeForSearch(storeName);
-  return records.flatMap((item): Coupon[] => {
-    if (!item.code || !item.store_name || !item.url || !item.source_url) return [];
-    if (normalizeForSearch(item.store_name) !== key) return [];
-    if (item.expires_at && Date.parse(item.expires_at) <= now) return [];
-    const couponUrl = cleanHttpUrl(item.url);
-    const sourceUrl = cleanHttpUrl(item.source_url);
-    if (!couponUrl || !sourceUrl) return [];
-    return [{
-      code: item.code.slice(0, 80),
-      title: String(item.title || 'Cupom da loja').slice(0, 180),
-      store_name: item.store_name.slice(0, 80),
-      discount_percent: item.discount_percent,
-      discount_fixed: item.discount_fixed,
-      expires_at_brt: item.expires_at_brt,
-      conditions: item.conditions ? item.conditions.slice(0, 280) : null,
-      url: couponUrl,
-      source_url: sourceUrl,
-      source: item.source || 'fonte externa',
-      status: 'Vigente na fonte; checkout não testado'
-    }];
-  });
-}
-
-export function filterCouponsForProduct(
-  coupons: Coupon[],
-  productTerm: string,
-  productCategory: Exclude<ProductCategory, 'Auto'> = detectQueryCategory(productTerm)
-): Coupon[] {
-  const normalizedTerm = normalizeForSearch(productTerm);
-  if (!normalizedTerm) return [];
-  const broadCategoryPatterns: Record<string, RegExp> = {
-    jogos: /\b(jogos?|games?|videogames?)\b/,
-    software: /\b(software|licencas?|programas?)\b/,
-    hardware: /\b(hardware|componentes? de computador|pecas? de computador)\b/,
-    eletronicos: /\b(eletronicos?|eletrodomesticos?)\b/
-  };
-  const broadOfferPattern = /\b(todos os produtos|qualquer produto|site todo|todo o site|loja toda|toda a loja|toda linha|todas as categorias|primeira compra|primeiro pedido|em qualquer compra)\b/;
-  const exclusions = /\b(?:exceto|nao valido para|nao se aplica a|exclui)\s+([a-z0-9 ]{1,80})/g;
-
-  return coupons.filter((coupon) => {
-    const text = `${coupon.title} ${coupon.conditions || ''}`;
-    const normalizedText = normalizeForSearch(text);
-    exclusions.lastIndex = 0;
-    let exclusion: RegExpExecArray | null;
-    while ((exclusion = exclusions.exec(normalizedText)) !== null) {
-      const excludedText = exclusion[1] || '';
-      const categoryPattern = broadCategoryPatterns[normalizeForSearch(productCategory)];
-      const excludedAlternatives = excludedText.split(/\s+(?:e|ou)\s+/);
-      if (
-        excludedAlternatives.some((scope) => matchesSearchTerm(productTerm, scope)) ||
-        categoryPattern?.test(excludedText)
-      ) return false;
-    }
-
-    if (matchesSearchTerm(text, productTerm) || broadOfferPattern.test(normalizedText)) return true;
-    const categoryPattern = broadCategoryPatterns[normalizeForSearch(productCategory)];
-    return Boolean(categoryPattern?.test(normalizedText));
-  }).map((coupon) => ({
-    ...coupon,
-    status: 'Vigente na fonte; regras compatíveis pelo texto; checkout não testado'
-  }));
-}
-
-async function findStoreCoupons(storeName: string): Promise<Coupon[]> {
-  const key = normalizeForSearch(storeName);
-  const cached = couponCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.coupons;
-
-  const endpoint = new URL('https://cupomdescontos.com/api/coupons');
-  endpoint.searchParams.set('q', storeName.slice(0, 60));
-  endpoint.searchParams.set('limit', '20');
-
-  try {
-    const response = await fetchJson<{ data?: CouponApiRecord[] }>(endpoint.toString(), 6_000);
-    const now = Date.now();
-    const coupons = filterActiveStoreCoupons(response.data ?? [], storeName, now);
-    couponCache.set(key, { coupons, expiresAt: now + 10 * 60_000 });
-    return coupons;
-  } catch {
-    couponCache.set(key, { coupons: [], expiresAt: Date.now() + 60_000 });
-    return [];
-  }
-}
-
-async function attachCouponsToOffers(
-  offers: Offer[],
-  productTerm: string,
-  productCategory: Exclude<ProductCategory, 'Auto'>
-): Promise<void> {
-  const storeNames = Array.from(new Set(offers.filter((offer) => offer.price > 0).map((offer) => offer.store))).slice(0, 6);
-  const couponsByStore = new Map<string, Coupon[]>();
-  await Promise.all(storeNames.map(async (store) => couponsByStore.set(store, await findStoreCoupons(store))));
-  for (const offer of offers) {
-    const coupons = couponsByStore.get(offer.store);
-    const matchingCoupons = coupons ? filterCouponsForProduct(coupons, productTerm, productCategory) : [];
-    if (matchingCoupons.length) offer.coupons = matchingCoupons;
-  }
-}
-
-async function fetchJson<T>(url: string, timeoutMs = 10_000, extraHeaders: Record<string, string> = {}): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'PromoMonitor/5.1 (Open-Source TypeScript PWA)',
-        Accept: 'application/json',
-        ...extraHeaders
-      },
-      signal: controller.signal
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as T;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function fetchTextLimited(url: string, maxBytes = 2 * 1024 * 1024, timeoutMs = 8_000): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'PromoMonitor/5.1 RSS',
-        Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1'
-      },
-      redirect: 'follow',
-      signal: controller.signal
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-    // Validar URL final após redirecionamentos contra SSRF
-    if (res.url && !validateExternalFetchUrl(res.url)) {
-      throw new Error('Redirecionamento bloqueado por política de segurança');
-    }
-
-    const contentLength = Number(res.headers.get('content-length') || 0);
-    if (contentLength > maxBytes) {
-      throw new Error('Feed RSS excede o limite máximo permitido (2 MB)');
-    }
-
-    const reader = res.body?.getReader();
-    if (!reader) {
-      const text = await res.text();
-      return text.slice(0, maxBytes);
-    }
-
-    const chunks: Uint8Array[] = [];
-    let received = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        received += value.byteLength;
-        if (received > maxBytes) {
-          controller.abort();
-          throw new Error('Feed RSS excede o limite máximo permitido (2 MB)');
-        }
-        chunks.push(value);
-      }
-    }
-
-    const combined = new Uint8Array(received);
-    let offset = 0;
-    for (const chunk of chunks) {
-      combined.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return new TextDecoder('utf-8').decode(combined);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 export async function getUsdToBrlRate(): Promise<number | null> {
   const now = Date.now();
@@ -285,7 +111,6 @@ export async function steamSearch(term: string): Promise<Offer[]> {
     items?: Array<{ id?: number; name?: string; tiny_image?: string; price?: { final?: number; initial?: number } }>;
   }>(searchUrl);
 
-  // Filtra relevância já na lista inicial para não gastar chamadas em falsos positivos (ex.: "Absolute Skat for Windows 11")
   const items = (data.items ?? []).filter((app) => app.name && matchesSearchTerm(app.name, term)).slice(0, 8);
 
   const detailsPromises = items.map(async (app): Promise<Offer | null> => {
@@ -302,11 +127,13 @@ export async function steamSearch(term: string): Promise<Offer[]> {
           const cents = Number(app.price.final);
           const orig = Number(app.price.initial ?? cents);
           const disc = orig > cents ? Math.round(((orig - cents) / orig) * 100) : 0;
+          const delivery = detectDeliveryType(itemName, 'Steam');
           return {
             name: itemName,
             store: 'Steam',
             kind: 'Loja oficial',
-            delivery_type: detectDeliveryType(itemName, 'Steam'),
+            delivery_type: delivery,
+            item_type: deliveryTypeToItemType(delivery),
             currency: 'BRL',
             price: cents / 100,
             original_price: orig / 100,
@@ -323,12 +150,14 @@ export async function steamSearch(term: string): Promise<Offer[]> {
       const p = entry.price_overview;
       const cents = Number(p.final ?? 0);
       const orig = Number(p.initial ?? cents);
+      const delivery = detectDeliveryType(itemName, 'Steam');
 
       return {
         name: itemName,
         store: 'Steam',
         kind: 'Loja oficial',
-        delivery_type: detectDeliveryType(itemName, 'Steam'),
+        delivery_type: delivery,
+        item_type: deliveryTypeToItemType(delivery),
         currency: 'BRL',
         price: cents / 100,
         original_price: orig / 100,
@@ -344,11 +173,13 @@ export async function steamSearch(term: string): Promise<Offer[]> {
         const orig = Number(app.price.initial ?? cents);
         const disc = orig > cents ? Math.round(((orig - cents) / orig) * 100) : 0;
         const itemName = String(app.name);
+        const delivery = detectDeliveryType(itemName, 'Steam');
         return {
           name: itemName,
           store: 'Steam',
           kind: 'Loja oficial',
-          delivery_type: detectDeliveryType(itemName, 'Steam'),
+          delivery_type: delivery,
+          item_type: deliveryTypeToItemType(delivery),
           currency: 'BRL',
           price: cents / 100,
           original_price: orig / 100,
@@ -389,11 +220,13 @@ export async function cheapsharkSearch(
 
     const storeName = customStoreLabel || CS_STORES[String(d.storeID)] || `CheapShark (Loja ${d.storeID ?? '?'})`;
     const isOfficial = storeFilter === '25' || storeFilter === '7' || String(d.storeID) === '1';
+    const delivery = detectDeliveryType(title, storeName);
     out.push({
       name: title,
       store: storeName,
       kind: isOfficial ? 'Loja oficial' : 'Revendedor',
-      delivery_type: detectDeliveryType(title, storeName),
+      delivery_type: delivery,
+      item_type: deliveryTypeToItemType(delivery),
       currency: 'USD',
       price: Number(d.salePrice ?? 0),
       original_price: Number(d.normalPrice ?? 0),
@@ -408,7 +241,6 @@ export async function cheapsharkSearch(
 }
 
 export async function gogDirectSearch(term: string): Promise<Offer[]> {
-  // 1. API oficial do catálogo GOG em Real (BRL)
   try {
     const catalogUrl = `https://catalog.gog.com/v1/catalog?limit=10&countryCode=BR&currencyCode=BRL&productType=in:game,pack&query=like:${encodeURIComponent(term)}`;
     const data = await fetchJson<{ products?: Array<Record<string, any>> }>(catalogUrl, 8_000);
@@ -419,10 +251,7 @@ export async function gogDirectSearch(term: string): Promise<Offer[]> {
       const priceObj = p.price;
       if (!priceObj) continue;
       const finalAmount = parsePriceString(String(priceObj.finalMoney?.amount ?? priceObj.final ?? '0'), false);
-      const baseAmount = parsePriceString(
-        String(priceObj.baseMoney?.amount ?? priceObj.base ?? finalAmount),
-        false
-      );
+      const baseAmount = parsePriceString(String(priceObj.baseMoney?.amount ?? priceObj.base ?? finalAmount), false);
       if (!Number.isFinite(finalAmount) || finalAmount <= 0) continue;
 
       const currCode = String(priceObj.finalMoney?.currency || '').toUpperCase();
@@ -431,12 +260,14 @@ export async function gogDirectSearch(term: string): Promise<Offer[]> {
       const discountRaw = String(priceObj.discount || '0').replace(/[^\d]/g, '');
       const discount =
         Number(discountRaw) || (baseAmount > finalAmount ? Math.round(((baseAmount - finalAmount) / baseAmount) * 100) : 0);
+      const delivery = detectDeliveryType(title, 'GOG');
 
       out.push({
         name: title,
         store: 'GOG',
         kind: 'Loja oficial',
-        delivery_type: detectDeliveryType(title, 'GOG'),
+        delivery_type: delivery,
+        item_type: deliveryTypeToItemType(delivery),
         currency,
         price: finalAmount,
         original_price: Number.isFinite(baseAmount) && baseAmount > 0 ? baseAmount : finalAmount,
@@ -455,7 +286,6 @@ export async function gogDirectSearch(term: string): Promise<Offer[]> {
     // Fallback abaixo
   }
 
-  // 2. Fallback: API embed da GOG
   try {
     const url = `https://embed.gog.com/games/ajax/filtered?mediaType=game&search=${encodeURIComponent(term)}`;
     const data = await fetchJson<{ products?: Array<Record<string, any>> }>(url, 8_000);
@@ -469,11 +299,13 @@ export async function gogDirectSearch(term: string): Promise<Offer[]> {
       const baseAmount = parsePriceString(String(p.price.baseAmount ?? finalAmount), isUsd);
       if (!Number.isFinite(finalAmount) || finalAmount <= 0) continue;
       const title = String(p.title || term);
+      const delivery = detectDeliveryType(title, 'GOG');
       out.push({
         name: title,
         store: 'GOG',
         kind: 'Loja oficial',
-        delivery_type: detectDeliveryType(title, 'GOG'),
+        delivery_type: delivery,
+        item_type: deliveryTypeToItemType(delivery),
         currency: isUsd ? 'USD' : 'BRL',
         price: finalAmount,
         original_price: Number.isFinite(baseAmount) && baseAmount > 0 ? baseAmount : finalAmount,
@@ -501,53 +333,40 @@ export async function mercadoLivreSearch(term: string): Promise<Offer[]> {
   }
 
   try {
-    const url = `https://api.mercadolibre.com/sites/MLB/search?q=${encodeURIComponent(term)}&limit=10`;
+    const url = `https://api.mercadolibre.com/sites/MLB/search?q=${encodeURIComponent(term)}&limit=12`;
     const data = await fetchJson<{ results?: Array<Record<string, any>> }>(url, 6_000, headers);
     const results = (data.results ?? []).filter((r) => r.title && matchesSearchTerm(String(r.title), term));
     const out: Offer[] = [];
 
-    for (const r of results.slice(0, 6)) {
+    for (const r of results.slice(0, 8)) {
       const price = Number(r.price ?? 0);
       const origPrice = Number(r.original_price ?? price);
       if (!Number.isFinite(price) || price <= 0) continue;
       const title = String(r.title);
       const discount = origPrice > price ? Math.round(((origPrice - price) / origPrice) * 100) : 0;
+      const delivery = detectDeliveryType(title, 'Mercado Livre');
       out.push({
         name: title,
         store: 'Mercado Livre',
         kind: 'Loja oficial',
-        delivery_type: detectDeliveryType(title, 'Mercado Livre'),
+        delivery_type: delivery,
+        item_type: deliveryTypeToItemType(delivery),
         currency: 'BRL',
         price,
         original_price: origPrice > 0 ? origPrice : price,
         discount,
         url: cleanHttpUrl(r.permalink),
         thumb: cleanHttpUrl(String(r.thumbnail || '').replace(/^http:\/\//i, 'https://')),
+        shipping_info: r.shipping?.free_shipping ? 'Frete grátis' : undefined,
         relevance: scoreOfferRelevance(title, term),
         checked_at: new Date().toISOString()
       });
     }
 
-    if (out.length > 0) return out;
+    return out;
   } catch {
-    // API pública pode exigir OAuth; fallback para link direto de busca
+    return [];
   }
-
-  const slug = encodeURIComponent(term.trim().replace(/\s+/g, '-'));
-  return [
-    {
-      name: `${term} (Buscar ofertas no Mercado Livre)`,
-      store: 'Mercado Livre',
-      kind: 'Comparador / Loja',
-      delivery_type: detectDeliveryType(term, 'Mercado Livre'),
-      currency: 'BRL',
-      price: 0,
-      original_price: 0,
-      discount: 0,
-      url: `https://lista.mercadolivre.com.br/${slug}`,
-      checked_at: new Date().toISOString()
-    }
-  ];
 }
 
 function normalizeXmlText(val: unknown): string {
@@ -636,11 +455,13 @@ export function parseRssXmlOffers(xml: string, term: string, storeName: string):
       originalPrice = parsedPrice;
     }
 
+    const delivery = detectDeliveryType(title, storeName, desc);
     out.push({
       name: title.slice(0, 180),
       store: storeName,
       kind: 'RSS',
-      delivery_type: detectDeliveryType(title, storeName, desc),
+      delivery_type: delivery,
+      item_type: deliveryTypeToItemType(delivery),
       currency: isUsd ? 'USD' : 'BRL',
       price: Number(parsedPrice.toFixed(2)),
       original_price: Number(originalPrice.toFixed(2)),
@@ -669,7 +490,7 @@ export async function rssSearch(
     envFeeds = [];
   }
 
-  const feeds = [...envFeeds, ...extraFeeds].slice(0, 5);
+  const feeds = [...envFeeds, ...extraFeeds].slice(0, 8);
 
   for (const feed of feeds) {
     const safeUrl = validateExternalFetchUrl(feed?.url);
@@ -679,7 +500,12 @@ export async function rssSearch(
     }
 
     try {
-      const xml = await fetchTextLimited(safeUrl);
+      const { text: xml } = await fetchTextSafe(safeUrl, {
+        maxBytes: 2 * 1024 * 1024,
+        timeoutMs: 8_000,
+        accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1',
+        verifyDns: true
+      });
       const storeName = (feed.name || 'Promobit / RSS').slice(0, 80);
       out.push(...parseRssXmlOffers(xml, term, storeName));
     } catch (err: unknown) {
@@ -760,203 +586,176 @@ export function qualifies(item: MonitorItem, offer: Offer, usdToBrlRate: number 
   return priceOk || discountOk;
 }
 
+function buildQuickLink(store: string, term: string, category: Exclude<ProductCategory, 'Auto'>, reason: string): QuickLink | null {
+  const q = encodeURIComponent(term);
+  const slug = encodeURIComponent(term.trim().replace(/\s+/g, '-'));
+  const map: Record<string, { name: string; url: string }> = {
+    'Google Shopping': { name: `Buscar "${term}" no Google Shopping`, url: `https://www.google.com.br/search?tbm=shop&q=${q}` },
+    'Mercado Livre': { name: `Buscar "${term}" no Mercado Livre`, url: `https://lista.mercadolivre.com.br/${slug}` },
+    Amazon: { name: `Buscar "${term}" na Amazon Brasil`, url: `https://www.amazon.com.br/s?k=${q}` },
+    'Magazine Luiza': { name: `Buscar "${term}" no Magalu`, url: `https://www.magazineluiza.com.br/busca/${slug}/` },
+    'KaBuM!': { name: `Buscar "${term}" na KaBuM!`, url: `https://www.kabum.com.br/busca/${slug}` },
+    Shopee: { name: `Buscar "${term}" na Shopee`, url: `https://shopee.com.br/search?keyword=${q}` },
+    Buscapé: { name: `Comparar "${term}" no Buscapé`, url: `https://www.buscape.com.br/search?q=${q}` },
+    'Sites de cupons': { name: `Promoções de "${term}" no Pelando`, url: `https://www.pelando.com.br/busca?q=${q}` },
+    'Promobit (RSS)': { name: `Ofertas de "${term}" no Promobit`, url: `https://www.promobit.com.br/buscar/?q=${q}` },
+    AllKeyShop: { name: `Comparar chaves de "${term}" no AllKeyShop`, url: `https://www.allkeyshop.com/blog/catalogue/search-${q}/` },
+    Nuuvem: { name: `Buscar "${term}" na Nuuvem`, url: `https://www.nuuvem.com/br-pt/catalog/search/${q}` },
+    'Epic Games': { name: `Buscar "${term}" na Epic Games`, url: `https://store.epicgames.com/pt-BR/browse?q=${q}&sortBy=relevancy` },
+    GOG: { name: `Buscar "${term}" na GOG`, url: `https://www.gog.com/en/games?query=${q}` }
+  };
+
+  const entry = map[store];
+  if (!entry) return null;
+  return { name: entry.name, store, url: entry.url, category, reason };
+}
+
 export async function searchSources(
   term: string,
   sources: string[],
   extraFeeds: RssFeedConfig[] = [],
   currencyFilter: CurrencyFilter = 'ALL',
-  category: ProductCategory = 'Auto'
-): Promise<{ offers: Offer[]; errors: string[]; usd_to_brl_rate: number | null; detected_category: Exclude<ProductCategory, 'Auto'> }> {
+  category: ProductCategory = 'Auto',
+  productUrl?: string,
+  includeCoupons = false
+): Promise<SearchResponse> {
   let offers: Offer[] = [];
+  const quickLinks: QuickLink[] = [];
   const errors: string[] = [];
+  const providersUsed: string[] = [];
 
-  const detectedCategory = category === 'Auto' ? detectQueryCategory(term) : category;
+  const trimmedTerm = term.trim();
+  const directUrlCandidate = productUrl?.trim() || (/^https?:\/\//i.test(trimmedTerm) ? trimmedTerm : '');
+  const detectedCategory = category === 'Auto' ? detectQueryCategory(trimmedTerm) : category;
   const isNonGameAuto = category === 'Auto' && detectedCategory !== 'Jogos';
-
-  // Em pesquisa livre (Auto), se o termo for Software/Hardware/Eletrônicos (ex.: "windows 11"),
-  // evita poluir a busca com links de lojas exclusivas de jogos e inclui fontes de varejo/software.
-  const requestedSources = sources.length > 0
-    ? sources
-    : [...GAME_ONLY_SOURCES, ...NON_GAME_DEFAULT_SOURCES];
-  let effectiveSources = Array.from(new Set(requestedSources));
-  if (isNonGameAuto) {
-    const nonGameSelected = effectiveSources.filter((s) => !GAME_ONLY_SOURCES.has(s));
-    effectiveSources = Array.from(new Set([...nonGameSelected, ...NON_GAME_DEFAULT_SOURCES]));
-  }
 
   const ratePromise = getUsdToBrlRate();
 
-  await Promise.all(
-    effectiveSources.map(async (src) => {
-      try {
-        if (src === 'Steam') {
-          offers.push(...(await steamSearch(term)));
-        } else if (src === 'CheapShark (USD)' || src === 'CheapShark') {
-          offers.push(...(await cheapsharkSearch(term)));
-        } else if (src === 'Epic Games') {
-          const epicDeals = await cheapsharkSearch(term, '25', 'Epic Games');
-          if (epicDeals.length > 0) {
-            offers.push(...epicDeals);
-          } else if (detectedCategory === 'Jogos') {
-            offers.push({
-              name: `${term} (Busca direta na Epic Games Store)`,
-              store: 'Epic Games',
-              kind: 'Comparador / Loja',
-              delivery_type: detectDeliveryType(term, 'Epic Games'),
-              currency: 'BRL',
-              price: 0,
-              original_price: 0,
-              discount: 0,
-              url: `https://store.epicgames.com/pt-BR/browse?q=${encodeURIComponent(term)}&sortBy=relevancy`,
-              checked_at: new Date().toISOString()
-            });
-          }
-        } else if (src === 'GOG') {
-          const gogDeals = await gogDirectSearch(term);
-          if (gogDeals.length > 0) {
-            offers.push(...gogDeals);
-          } else if (detectedCategory === 'Jogos') {
-            offers.push({
-              name: `${term} (Catálogo GOG)`,
-              store: 'GOG',
-              kind: 'Comparador / Loja',
-              delivery_type: detectDeliveryType(term, 'GOG'),
-              currency: 'BRL',
-              price: 0,
-              original_price: 0,
-              discount: 0,
-              url: `https://www.gog.com/en/games?query=${encodeURIComponent(term)}`,
-              checked_at: new Date().toISOString()
-            });
-          }
-        } else if (src === 'Nuuvem') {
-          if (detectedCategory === 'Jogos' || category === 'Jogos') {
-            offers.push({
-              name: `${term} (Chave de Ativação - Nuuvem Brasil)`,
-              store: 'Nuuvem',
-              kind: 'Comparador / Loja',
-              delivery_type: 'Chave (Key)',
-              currency: 'BRL',
-              price: 0,
-              original_price: 0,
-              discount: 0,
-              url: `https://www.nuuvem.com/br-pt/catalog/search/${encodeURIComponent(term)}`,
-              checked_at: new Date().toISOString()
-            });
-          }
-        } else if (src === 'Mercado Livre') {
-          offers.push(...(await mercadoLivreSearch(term)));
-        } else if (src === 'KaBuM!') {
-          offers.push({
-            name: `${term} (Buscar na KaBuM!)`,
-            store: 'KaBuM!',
-            kind: 'Comparador / Loja',
-            delivery_type: detectDeliveryType(term, 'KaBuM!'),
-            currency: 'BRL',
-            price: 0,
-            original_price: 0,
-            discount: 0,
-            url: `https://www.kabum.com.br/busca/${encodeURIComponent(term.trim().replace(/\s+/g, '-'))}`,
-            checked_at: new Date().toISOString()
-          });
-        } else if (src === 'Buscapé') {
-          offers.push({
-            name: `${term} (Comparar preços no Buscapé)`,
-            store: 'Buscapé',
-            kind: 'Comparador / Loja',
-            delivery_type: detectDeliveryType(term, 'Buscapé'),
-            currency: 'BRL',
-            price: 0,
-            original_price: 0,
-            discount: 0,
-            url: `https://www.buscape.com.br/search?q=${encodeURIComponent(term)}`,
-            checked_at: new Date().toISOString()
-          });
-        } else if (src === 'AllKeyShop') {
-          offers.push({
-            name: `${term} (Comparar chaves no AllKeyShop)`,
-            store: 'AllKeyShop',
-            kind: 'Comparador / Loja',
-            delivery_type: 'Chave (Key)',
-            currency: 'USD',
-            price: 0,
-            original_price: 0,
-            discount: 0,
-            url: `https://www.allkeyshop.com/blog/catalogue/search-${encodeURIComponent(term)}/`,
-            checked_at: new Date().toISOString()
-          });
-        } else if (src === 'Google Shopping') {
-          offers.push({
-            name: `${term} (Ofertas no Google Shopping)`,
-            store: 'Google Shopping',
-            kind: 'Comparador / Loja',
-            delivery_type: detectDeliveryType(term, 'Google Shopping'),
-            currency: 'BRL',
-            price: 0,
-            original_price: 0,
-            discount: 0,
-            url: `https://www.google.com.br/search?tbm=shop&q=${encodeURIComponent(term)}`,
-            checked_at: new Date().toISOString()
-          });
-        } else if (src === 'Amazon') {
-          offers.push({
-            name: `${term} (Ofertas na Amazon Brasil)`,
-            store: 'Amazon',
-            kind: 'Comparador / Loja',
-            delivery_type: detectDeliveryType(term, 'Amazon'),
-            currency: 'BRL',
-            price: 0,
-            original_price: 0,
-            discount: 0,
-            url: `https://www.amazon.com.br/s?k=${encodeURIComponent(term)}`,
-            checked_at: new Date().toISOString()
-          });
-        } else if (src === 'Sites de cupons') {
-          offers.push({
-            name: `${term} (Buscar promoções e cupons no Pelando)`,
-            store: 'Sites de cupons',
-            kind: 'Comparador / Loja',
-            delivery_type: detectDeliveryType(term, 'Pelando'),
-            currency: 'BRL',
-            price: 0,
-            original_price: 0,
-            discount: 0,
-            url: `https://www.pelando.com.br/busca?q=${encodeURIComponent(term)}`,
-            checked_at: new Date().toISOString()
-          });
-        } else if (src === 'Promobit (RSS)' || src === 'RSS' || src === 'Feeds RSS') {
-          const rssRes = await rssSearch(term, extraFeeds);
-          errors.push(...rssRes.errors);
-          if (rssRes.offers.length > 0) {
-            offers.push(...rssRes.offers);
-          } else {
-            offers.push({
-              name: `${term} (Comunidade de Ofertas Promobit)`,
-              store: 'Promobit (RSS)',
-              kind: 'Comparador / Loja',
-              delivery_type: detectDeliveryType(term, 'Promobit'),
-              currency: 'BRL',
-              price: 0,
-              original_price: 0,
-              discount: 0,
-              url: `https://www.promobit.com.br/buscar/?q=${encodeURIComponent(term)}`,
-              checked_at: new Date().toISOString()
-            });
-          }
-        }
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Erro na consulta';
-        errors.push(`${src}: ${msg}`);
+  // 1. Extrator Universal de URL Direta (funciona para qualquer loja com JSON-LD / OpenGraph)
+  if (directUrlCandidate) {
+    providersUsed.push('URL Direta (JSON-LD)');
+    try {
+      const extracted = await extractOfferFromUrl(directUrlCandidate);
+      if (extracted) {
+        offers.push(extracted);
+      } else {
+        errors.push('URL Direta: não foi possível localizar preço estruturado (JSON-LD/OpenGraph) nesta página.');
       }
-    })
-  );
+    } catch (err: unknown) {
+      errors.push(`URL Direta: ${err instanceof Error ? err.message : 'erro ao consultar página'}`);
+    }
+  }
+
+  // Se o usuário colou apenas uma URL como termo de busca, não pesquisa a URL como texto nas lojas
+  const isUrlOnlySearch = /^https?:\/\//i.test(trimmedTerm);
+
+  if (!isUrlOnlySearch) {
+    const requestedSources =
+      sources.length > 0
+        ? sources
+        : detectedCategory === 'Jogos'
+          ? [...GAME_ONLY_SOURCES, ...UNIVERSAL_DEFAULT_SOURCES]
+          : [...UNIVERSAL_DEFAULT_SOURCES];
+
+    let effectiveSources = Array.from(new Set(requestedSources));
+    if (isNonGameAuto) {
+      const nonGameSelected = effectiveSources.filter((s) => !GAME_ONLY_SOURCES.has(s));
+      effectiveSources = Array.from(new Set([...nonGameSelected, ...UNIVERSAL_DEFAULT_SOURCES]));
+    }
+
+    await Promise.all(
+      effectiveSources.map(async (src) => {
+        try {
+          if (src === 'Steam') {
+            providersUsed.push('Steam');
+            offers.push(...(await steamSearch(trimmedTerm)));
+          } else if (src === 'CheapShark (USD)' || src === 'CheapShark') {
+            providersUsed.push('CheapShark');
+            offers.push(...(await cheapsharkSearch(trimmedTerm)));
+          } else if (src === 'Epic Games') {
+            providersUsed.push('Epic Games');
+            const epicDeals = await cheapsharkSearch(trimmedTerm, '25', 'Epic Games');
+            if (epicDeals.length > 0) {
+              offers.push(...epicDeals);
+            } else if (detectedCategory === 'Jogos') {
+              const ql = buildQuickLink('Epic Games', trimmedTerm, detectedCategory, 'Busca direta na loja');
+              if (ql) quickLinks.push(ql);
+            }
+          } else if (src === 'GOG') {
+            providersUsed.push('GOG');
+            const gogDeals = await gogDirectSearch(trimmedTerm);
+            if (gogDeals.length > 0) {
+              offers.push(...gogDeals);
+            } else if (detectedCategory === 'Jogos') {
+              const ql = buildQuickLink('GOG', trimmedTerm, detectedCategory, 'Busca direta na loja');
+              if (ql) quickLinks.push(ql);
+            }
+          } else if (src === 'Google Shopping') {
+            const gs = await googleShoppingSearch(trimmedTerm);
+            if (gs.configured) {
+              providersUsed.push('Google Shopping API');
+              offers.push(...gs.offers);
+            }
+            if (!gs.configured || gs.offers.length === 0) {
+              const ql = buildQuickLink(
+                'Google Shopping',
+                trimmedTerm,
+                detectedCategory,
+                gs.configured ? 'Sem resultados na API' : 'Configure SERPAPI_API_KEY ou SEARCHAPI_KEY para preços automáticos'
+              );
+              if (ql) quickLinks.push(ql);
+            }
+          } else if (src === 'Buscapé') {
+            providersUsed.push('Buscapé (Varejo BR)');
+            const bcOffers = await buscapeSearch(trimmedTerm);
+            if (bcOffers.length > 0) {
+              offers.push(...bcOffers);
+            } else {
+              const ql = buildQuickLink('Buscapé', trimmedTerm, detectedCategory, 'Comparar preços no Buscapé');
+              if (ql) quickLinks.push(ql);
+            }
+          } else if (src === 'Mercado Livre') {
+            providersUsed.push('Mercado Livre');
+            const mlOffers = await mercadoLivreSearch(trimmedTerm);
+            if (mlOffers.length > 0) {
+              offers.push(...mlOffers);
+            } else {
+              const ql = buildQuickLink(
+                'Mercado Livre',
+                trimmedTerm,
+                detectedCategory,
+                'Configure ML_ACCESS_TOKEN ou abra busca direta'
+              );
+              if (ql) quickLinks.push(ql);
+            }
+          } else if (src === 'Promobit (RSS)' || src === 'RSS' || src === 'Feeds RSS') {
+            providersUsed.push('RSS');
+            const rssRes = await rssSearch(trimmedTerm, extraFeeds);
+            errors.push(...rssRes.errors);
+            if (rssRes.offers.length > 0) {
+              offers.push(...rssRes.offers);
+            } else {
+              const ql = buildQuickLink('Promobit (RSS)', trimmedTerm, detectedCategory, 'Comunidade de ofertas / adicione feeds RSS');
+              if (ql) quickLinks.push(ql);
+            }
+          } else {
+            const ql = buildQuickLink(src, trimmedTerm, detectedCategory, 'Busca direta na loja');
+            if (ql) quickLinks.push(ql);
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Erro na consulta';
+          errors.push(`${src}: ${msg}`);
+        }
+      })
+    );
+  }
 
   const usdToBrlRate = await ratePromise;
 
-  // Deduplicar ofertas idênticas por loja + url + moeda
   const seen = new Set<string>();
   offers = offers.filter((o) => {
-    if (!Number.isFinite(o.price) || o.price <= 0 || !matchesSearchTerm(o.name, term)) return false;
+    if (!Number.isFinite(o.price) || o.price <= 0) return false;
+    if (!isUrlOnlySearch && o.kind !== 'URL Direta' && !matchesSearchTerm(o.name, trimmedTerm)) return false;
     if (!cleanHttpUrl(o.url)) return false;
     const key = `${o.store}|${o.currency}|${o.url}`;
     if (seen.has(key)) return false;
@@ -964,30 +763,34 @@ export async function searchSources(
     return true;
   });
 
-  // Normalizar sempre valor original, valor encontrado e porcentagem aplicada (+ estimativa BRL se USD)
   offers = offers.map((o) => normalizeOfferPricing(o, usdToBrlRate));
 
-  // Filtrar por moeda selecionada
   if (currencyFilter === 'BRL' || currencyFilter === 'USD') {
     offers = offers.filter((o) => o.currency === currencyFilter);
   }
 
-  // Ordenar: ofertas com preço real primeiro (priorizando relevância alta e menor preço equivalente)
-  await attachCouponsToOffers(offers, term, detectedCategory);
+  if (includeCoupons) {
+    providersUsed.push('Validador de Cupons');
+    await attachValidatedCouponsToOffers(offers, isUrlOnlySearch ? (offers[0]?.name || '') : trimmedTerm, detectedCategory);
+  }
+  await enrichOffersWithPriceHistory(offers);
 
   offers.sort((a, b) => {
-    if (a.price > 0 && b.price === 0) return -1;
-    if (a.price === 0 && b.price > 0) return 1;
-    if (a.price > 0 && b.price > 0) {
-      const relA = a.relevance ?? 50;
-      const relB = b.relevance ?? 50;
-      if (Math.abs(relB - relA) >= 20) return relB - relA;
-      const valA = a.currency === 'USD' && a.price_brl_estimated ? a.price_brl_estimated : a.price;
-      const valB = b.currency === 'USD' && b.price_brl_estimated ? b.price_brl_estimated : b.price;
-      return valA - valB;
-    }
-    return a.store.localeCompare(b.store);
+    const relA = a.relevance ?? 50;
+    const relB = b.relevance ?? 50;
+    if (Math.abs(relB - relA) >= 20) return relB - relA;
+    const valA = a.currency === 'USD' && a.price_brl_estimated ? a.price_brl_estimated : a.price;
+    const valB = b.currency === 'USD' && b.price_brl_estimated ? b.price_brl_estimated : b.price;
+    return valA - valB;
   });
 
-  return { offers, errors, usd_to_brl_rate: usdToBrlRate, detected_category: detectedCategory };
+  return {
+    offers,
+    quick_links: quickLinks,
+    errors,
+    usd_to_brl_rate: usdToBrlRate,
+    detected_category: detectedCategory,
+    providers_used: Array.from(new Set(providersUsed)),
+    coupons_checked: includeCoupons
+  };
 }

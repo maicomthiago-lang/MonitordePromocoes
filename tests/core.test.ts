@@ -5,7 +5,9 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { detectDeliveryType } from '../lib/classifier.js';
+import { evaluatePriceInsight } from '../lib/history.js';
 import { formatNotificationMessage } from '../lib/notifications.js';
+import { extractOfferFromHtml } from '../lib/providers/url-extractor.js';
 import {
   detectQueryCategory,
   matchesSearchTerm,
@@ -18,10 +20,12 @@ import {
   checkRateLimit,
   cleanHttpUrl,
   getCorsOrigin,
+  isAuthorizedApiRequest,
   isAuthorizedCron,
   isValidEmail,
   parsePriceString,
-  validateExternalFetchUrl
+  validateExternalFetchUrl,
+  validateExternalFetchUrlWithDns
 } from '../lib/security.js';
 import type { MonitorItem, Offer } from '../lib/types.js';
 import { scanRequestSchema, searchRequestSchema } from '../lib/validation.js';
@@ -55,13 +59,18 @@ test('Relevância: ordena produto focado acima de menções secundárias e mant�
   assert.equal(normalizeForSearch('Promoção RTX4070'), 'promocao rtx 4070');
 });
 
-test('Detecção automática de categoria para pesquisa livre', () => {
+test('Detecção automática de categoria para pesquisa livre universal', () => {
   assert.equal(detectQueryCategory('windows 11'), 'Software');
   assert.equal(detectQueryCategory('Microsoft Office 365'), 'Software');
   assert.equal(detectQueryCategory('RTX 4070 Super'), 'Hardware');
   assert.equal(detectQueryCategory('SSD NVMe 1TB'), 'Hardware');
   assert.equal(detectQueryCategory('iPhone 15 Pro'), 'Eletrônicos');
+  assert.equal(detectQueryCategory('Air Fryer Mondial 4L'), 'Casa e Eletro');
+  assert.equal(detectQueryCategory('Tênis Nike Pegasus 41'), 'Moda e Esporte');
+  assert.equal(detectQueryCategory('Perfume 212 VIP'), 'Saúde e Beleza');
+  assert.equal(detectQueryCategory('Livro Clean Code'), 'Livros');
   assert.equal(detectQueryCategory('Elden Ring'), 'Jogos');
+  assert.equal(detectQueryCategory('Cadeira de Praia Dobrável'), 'Geral');
 });
 
 // --- 2. Testes de Segurança ---
@@ -217,6 +226,8 @@ test('Classificador distingue Chave (Key), Ativação Direta (Conta) e Conta', (
   assert.equal(detectDeliveryType('Hades', 'Nuuvem'), 'Chave (Key)');
   assert.equal(detectDeliveryType('Elden Ring Conta Compartilhada Steam', 'Google Shopping'), 'Conta');
   assert.equal(detectDeliveryType('No Man Sky Offline Mode', 'Steam'), 'Ativação Direta (Conta)');
+  assert.equal(detectDeliveryType('Air Fryer Mondial 4L', 'Amazon'), 'Produto Físico');
+  assert.equal(detectDeliveryType('Microsoft 365 Family Assinatura Anual', 'Amazon'), 'Assinatura / Serviço');
 });
 
 // --- 5. Qualificação de Alertas, Deduplicação e Validação Zod ---
@@ -337,7 +348,7 @@ test('Servidor HTTP local: rotas estáticas, PWA assets, API e proteção Path T
     assert.equal(healthRes.headers.get('x-frame-options'), 'DENY');
     const healthJson = (await healthRes.json()) as { ok: boolean; version: string };
     assert.equal(healthJson.ok, true);
-    assert.equal(healthJson.version, '5.1.0');
+    assert.equal(healthJson.version, '6.0.0');
 
     // Assets PWA existem (corrige falha de instalação do Service Worker)
     for (const asset of ['/', '/styles.css', '/app.js', '/manifest.json', '/sw.js', '/icon.svg']) {
@@ -387,4 +398,148 @@ test('Servidor HTTP local: rotas estáticas, PWA assets, API e proteção Path T
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+
+// --- 8. Testes v6.0: Extrator Universal de URL, Histórico de Preços e Segurança Hardened ---
+test('Extrator Universal de URL: extrai produto físico via JSON-LD Schema.org e OpenGraph', () => {
+  const htmlJsonLd = `<!doctype html><html><head>
+    <title>Air Fryer Mondial 4L</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": "Fritadeira Elétrica Air Fryer Mondial 4L",
+        "image": "https://m.media-amazon.com/images/airfryer.jpg",
+        "offers": {
+          "@type": "Offer",
+          "priceCurrency": "BRL",
+          "price": "289.90",
+          "highPrice": "399.90",
+          "seller": { "@type": "Organization", "name": "Amazon Brasil" }
+        }
+      }
+    </script>
+  </head><body></body></html>`;
+
+  const offer = extractOfferFromHtml(htmlJsonLd, 'https://www.amazon.com.br/dp/B09TEST123');
+  assert.ok(offer);
+  assert.equal(offer.store, 'Amazon');
+  assert.equal(offer.currency, 'BRL');
+  assert.equal(offer.price, 289.9);
+  assert.equal(offer.original_price, 399.9);
+  assert.equal(offer.discount, 28);
+  assert.equal(offer.delivery_type, 'Produto Físico');
+  assert.equal(offer.item_type, 'physical');
+
+  const htmlOg = `<!doctype html><html><head>
+    <meta property="og:title" content="Tênis Nike Pegasus 41 Masculino" />
+    <meta property="product:price:amount" content="649,90" />
+    <meta property="product:price:currency" content="BRL" />
+    <meta property="og:image" content="https://img.nike.com.br/pegasus.jpg" />
+  </head><body></body></html>`;
+
+  const offerOg = extractOfferFromHtml(htmlOg, 'https://www.nike.com.br/tenis-pegasus-41');
+  assert.ok(offerOg);
+  assert.equal(offerOg.store, 'Nike');
+  assert.equal(offerOg.price, 649.9);
+  assert.equal(offerOg.delivery_type, 'Produto Físico');
+});
+
+test('Histórico de preços: detecta menor preço histórico, abaixo da média e acima da média', () => {
+  const sampleHistory = [
+    { key: 'amazon|BRL|air fryer mondial 4 l', name: 'Air Fryer Mondial 4L', store: 'Amazon', currency: 'BRL' as const, price: 380, recorded_at: '2026-11-01T00:00:00Z' },
+    { key: 'amazon|BRL|air fryer mondial 4 l', name: 'Air Fryer Mondial 4L', store: 'Amazon', currency: 'BRL' as const, price: 400, recorded_at: '2026-11-10T00:00:00Z' },
+    { key: 'amazon|BRL|air fryer mondial 4 l', name: 'Air Fryer Mondial 4L', store: 'Amazon', currency: 'BRL' as const, price: 420, recorded_at: '2026-11-20T00:00:00Z' }
+  ];
+
+  const lowest = evaluatePriceInsight({ name: 'Air Fryer Mondial 4L', store: 'Amazon', currency: 'BRL', price: 349.9 }, sampleHistory);
+  assert.equal(lowest.verdict, 'menor_historico');
+
+  const above = evaluatePriceInsight({ name: 'Air Fryer Mondial 4L', store: 'Amazon', currency: 'BRL', price: 460 }, sampleHistory);
+  assert.equal(above.verdict, 'acima_media');
+});
+
+test('Segurança v6.0: Cron fail-closed em produção, APP_API_TOKEN e SSRF com DNS', async () => {
+  const prevVercel = process.env.VERCEL;
+  const prevCron = process.env.CRON_SECRET;
+  const prevApiToken = process.env.APP_API_TOKEN;
+  try {
+    process.env.VERCEL = '1';
+    delete process.env.CRON_SECRET;
+    assert.equal(isAuthorizedCron(undefined), false, 'Cron deve ser fail-closed em produção sem CRON_SECRET');
+
+    process.env.APP_API_TOKEN = 'meu-token-privado';
+    assert.equal(isAuthorizedApiRequest(undefined), false);
+    assert.equal(isAuthorizedApiRequest('Bearer errado'), false);
+    assert.equal(isAuthorizedApiRequest('Bearer meu-token-privado'), true);
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevCron === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = prevCron;
+    if (prevApiToken === undefined) delete process.env.APP_API_TOKEN;
+    else process.env.APP_API_TOKEN = prevApiToken;
+  }
+
+  assert.equal(await validateExternalFetchUrlWithDns('http://localhost/admin'), null);
+  assert.equal(await validateExternalFetchUrlWithDns('http://127.0.0.1/internal'), null);
+});
+
+
+test('Buscapé parser e validação de cupons com valor mínimo e preço estimado', async () => {
+  const { parseBuscapeHtml } = await import('../lib/providers/buscape.js');
+  const sampleHtml = `<html><head></head><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+    props: {
+      initialReduxState: {
+        hits: {
+          hits: [
+            {
+              name: 'Fritadeira Elétrica Air Fryer Mondial 4L',
+              price: 240,
+              loweringPercentage: 20,
+              image: 'https://image.zst.com.br/airfryer.jpg',
+              url: '/fritadeira/air-fryer-mondial-4l',
+              bestOffer: { merchantName: 'Magazine Luiza' },
+              installments: { amount_months: 4, price: 65, total_value: 260 }
+            }
+          ]
+        }
+      }
+    }
+  })}</script></body></html>`;
+
+  const offers = parseBuscapeHtml(sampleHtml, 'Air Fryer Mondial');
+  assert.equal(offers.length, 1);
+  assert.equal(offers[0]?.store, 'Magazine Luiza');
+  assert.equal(offers[0]?.price, 240);
+  assert.equal(offers[0]?.original_price, 300);
+  assert.equal(offers[0]?.discount, 20);
+
+  const rawCoupons = filterActiveStoreCoupons([
+    {
+      code: 'MAGALU10',
+      title: '10% OFF em eletrodomésticos acima de R$ 200',
+      store_name: 'Magalu',
+      url: 'https://cupomdescontos.com/ir/magalu',
+      source_url: 'https://cupomdescontos.com/cupom/magalu'
+    },
+    {
+      code: 'CARO500',
+      title: 'R$ 80 OFF em todo o site acima de R$ 500',
+      store_name: 'Magazine Luiza',
+      url: 'https://cupomdescontos.com/ir/magalu',
+      source_url: 'https://cupomdescontos.com/cupom/magalu'
+    }
+  ], 'Magazine Luiza');
+
+  assert.equal(rawCoupons.length, 2);
+
+  // Produto de R$ 240: MAGALU10 passa (mínimo 200 <= 240) e calcula R$ 216,00; CARO500 é rejeitado (mínimo 500 > 240)
+  const validated = filterCouponsForProduct(rawCoupons, 'Air Fryer Mondial', 'Casa e Eletro', 240);
+  assert.equal(validated.length, 1);
+  assert.equal(validated[0]?.code, 'MAGALU10');
+  assert.equal(validated[0]?.estimated_savings, 24);
+  assert.equal(validated[0]?.estimated_price_with_coupon, 216);
+  assert.equal(validated[0]?.validated_for_product, true);
 });
